@@ -51,7 +51,10 @@ pub fn spooler_copy(bytes: Vec<u8>, job: &mut crate::print::spool::Job, flatten_
         return bytes;
     }
     let mut bytes = Arc::new(bytes);
-    if job.grayscale {
+    // Explicit opt-in for a tested monochrome driver. Leave grayscale requested on the
+    // driver and never claim the PDF has already been converted. Default remains compatible.
+    let driver_gray = std::env::var("PDFCRAFT_TURBO_DRIVER_GRAY").ok().as_deref() == Some("1");
+    if job.grayscale && !driver_gray {
         match greyed(bytes.clone()) {
             Some(Some(grey)) => {
                 bytes = Arc::new(grey);
@@ -133,7 +136,7 @@ pub fn flattened(bytes: Arc<Vec<u8>>, dpi: f64) -> Option<Vec<u8>> {
         // are drawn, and the sheet clears to white; `PRINT_TAG` turns reading colours off. The
         // print-ready PDF already holds the layers as they print.
         let config = RenderConfig { for_print: true, ..RenderConfig::default() };
-        let mut renderer = PageRenderer::new(bytes, config);
+        let mut renderer = PageRenderer::new(bytes.clone(), config.clone());
         // The renderer must list the same pages, or a sheet could get another one's picture.
         if renderer.page_count() != pages.len() {
             return None;
@@ -141,24 +144,57 @@ pub fn flattened(bytes: Arc<Vec<u8>>, dpi: f64) -> Option<Vec<u8>> {
         let dpi = if dpi.is_finite() { dpi.clamp(72.0, 600.0) } else { FLATTEN_DPI };
         let mut budget = MAX_FLATTENED_BYTES;
         let mut done = 0usize;
-        for i in transparent {
-            let Some(page) = pages.get(i) else { continue };
-            let Some(picture) = sheet_picture(&doc, &mut renderer, page, i, dpi, &mut budget) else { continue };
-            let mut xobjects = Dict::new();
-            for (name, image) in picture.tiles {
-                xobjects.set(name, Object::Ref(doc.add(Object::Stream(image))));
-            }
-            let mut resources = Dict::new();
-            resources.set("XObject", Object::Dict(xobjects));
-            let contents = doc.add(Object::Stream(Stream::flate(Dict::new(), &picture.content)));
-            let replaced = doc.update_dict(page.obj, |d| {
-                d.set("Contents", Object::Ref(contents));
-                d.set("Resources", Object::Dict(resources));
-                d.remove(b"Annots");
-                d.remove(b"Group");
-            });
-            if replaced.is_ok() {
-                done += 1;
+        // Independent parser/renderer per worker; only the caller mutates the output PDF.
+        // Bound simultaneous encoded pictures and keep the original total encoded budget.
+        let workers = crate::quality_turbo::workers(transparent.len(), (576usize << 20).saturating_add(bytes.len()));
+        for batch in transparent.chunks(workers) {
+            let pictures = if workers == 1 {
+                batch.iter().map(|&i| {
+                    let mut local = budget;
+                    pages.get(i).and_then(|page| sheet_picture(&doc, &mut renderer, page, i, dpi, &mut local))
+                }).collect::<Vec<_>>()
+            } else {
+                std::thread::scope(|scope| {
+                    let handles: Vec<_> = batch.iter().map(|&i| {
+                        let bytes = bytes.clone();
+                        let config = config.clone();
+                        let mut local = budget;
+                        scope.spawn(move || {
+                            let source = pdfcraft_cos::Document::open(bytes.clone()).ok()?;
+                            let source_pages = pdfcraft_model::pages(&source);
+                            let page = source_pages.get(i)?;
+                            let mut renderer = PageRenderer::new(bytes, config);
+                            sheet_picture(&source, &mut renderer, page, i, dpi, &mut local)
+                        })
+                    }).collect();
+                    handles.into_iter().map(|h| h.join().ok().flatten()).collect::<Vec<_>>()
+                })
+            };
+            for (&i, picture) in batch.iter().zip(pictures) {
+                let Some(page) = pages.get(i) else { continue };
+                let Some(picture) = picture.or_else(|| {
+                    let mut local = budget;
+                    sheet_picture(&doc, &mut renderer, page, i, dpi, &mut local)
+                }) else { continue };
+                let used = picture.tiles.iter().fold(0usize, |n, (_, image)| n.saturating_add(image.raw.len()));
+                if used > budget { continue; }
+                budget -= used;
+                let mut xobjects = Dict::new();
+                for (name, image) in picture.tiles {
+                    xobjects.set(name, Object::Ref(doc.add(Object::Stream(image))));
+                }
+                let mut resources = Dict::new();
+                resources.set("XObject", Object::Dict(xobjects));
+                let contents = doc.add(Object::Stream(Stream::flate(Dict::new(), &picture.content)));
+                let replaced = doc.update_dict(page.obj, |d| {
+                    d.set("Contents", Object::Ref(contents));
+                    d.set("Resources", Object::Dict(resources));
+                    d.remove(b"Annots");
+                    d.remove(b"Group");
+                });
+                if replaced.is_ok() {
+                    done += 1;
+                }
             }
         }
         (done > 0).then(|| write_full(&doc, &SaveOptions::default()).ok()).flatten()

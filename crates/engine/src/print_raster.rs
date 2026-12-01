@@ -36,32 +36,72 @@ pub fn rasterize(doc: &Document, pages: &[usize], raster: &Raster, content: Cont
     if let Some(layers) = layers {
         config.layers = std::sync::Arc::new(layers.iter().map(|l| (l.id.0 as i32, l.id.1 as i32, l.visible)).collect());
     }
-    let mut renderer = PageRenderer::new(std::sync::Arc::new(printed), config);
-    let mut images: Vec<(String, Vec<u8>)> = Vec::with_capacity(pages.len());
-    let mut used: Option<f64> = None;
-    for &page in pages {
+    let bytes = std::sync::Arc::new(printed);
+    let work: Vec<(usize, f32)> = pages.iter().map(|&page| {
         let (w, h) = src.sizes.get(page).copied().ok_or_else(|| format!("page {} does not exist", page + 1))?;
-        let scale = pdfcraft_render::effective_scale(w, h, (dpi / 72.0) as f32);
-        let page_dpi = f64::from(scale) * 72.0;
-        // Every page of the image document shares one resolution, so its pages keep the
-        // source's sizes; the lowest a page needed is used for all.
-        used = Some(used.map_or(page_dpi, |u: f64| u.min(page_dpi)));
-        let r = renderer.render(RenderRequest { page, scale, tag: PRINT_TAG, ..Default::default() });
-        if let Some(e) = r.error {
-            return Err(format!("page {}: {e}", page + 1));
-        }
-        let mut rgba = r.rgba.to_vec();
-        over_white(&mut rgba, raster.grayscale);
-        // App-managed colour: the picture's values become the printer's, so it is placed as
-        // device colour the driver passes on unconverted.
-        if let Some(colour) = &raster.colour {
-            colour.convert(&mut rgba).map_err(|e| format!("page {}: {e}", page + 1))?;
-        }
-        images.push((format!("page-{}.png", page + 1), encode_png(r.width, r.height, &rgba)?));
-    }
+        Ok((page, pdfcraft_render::effective_scale(w, h, (dpi / 72.0) as f32)))
+    }).collect::<Result<_, String>>()?;
+    let used = work.iter().map(|(_, scale)| f64::from(*scale) * 72.0).reduce(f64::min);
+    // Include raster, encoder copies and a conservative parser allowance per worker.
+    let estimate = work.iter().map(|&(page, scale)| {
+        let (w, h) = src.sizes[page];
+        ((f64::from(w) * f64::from(scale)).ceil() * (f64::from(h) * f64::from(scale)).ceil() * 20.0) as usize
+    }).max().unwrap_or(0).saturating_add(bytes.len()).saturating_add(64 << 20);
+    // Keep ICC conversion on its original serial path; external profile caches need not be shared.
+    let workers = if raster.colour.is_some() { 1 } else { crate::quality_turbo::workers(work.len(), estimate) };
+    let grayscale = raster.grayscale;
+    let render_chunk = |chunk: &[(usize, f32)]| -> Result<Vec<(String, Vec<u8>)>, String> {
+        let mut renderer = PageRenderer::new(bytes.clone(), config.clone());
+        chunk.iter().map(|&(page, scale)| render_one(&mut renderer, page, scale, grayscale, None)).collect()
+    };
+    let images = if workers == 1 {
+        let mut renderer = PageRenderer::new(bytes.clone(), config.clone());
+        work.iter().map(|&(page, scale)| render_one(&mut renderer, page, scale, grayscale, raster.colour.as_ref())).collect::<Result<Vec<_>, _>>()?
+    } else {
+        std::thread::scope(|scope| {
+            let chunk_size = work.len().div_ceil(workers);
+            let handles: Vec<_> = work.chunks(chunk_size).map(|chunk| {
+                let render = &render_chunk;
+                scope.spawn(move || render(chunk))
+            }).collect();
+            let mut images = Vec::with_capacity(work.len());
+            let mut failure = None;
+            // Always join all workers, even after a failure; preserve original page order.
+            for handle in handles {
+                match handle.join() {
+                    Ok(Ok(mut part)) => images.append(&mut part),
+                    Ok(Err(e)) => { failure.get_or_insert(e); }
+                    Err(_) => { failure.get_or_insert("print render worker stopped unexpectedly".into()); }
+                }
+            }
+            failure.map_or(Ok(images), Err)
+        })?
+    };
     let dpi = used.unwrap_or(dpi);
     let doc = pdfcraft_create::from_images_with_resolution(&images, ImageResolution::Dpi(dpi)).map_err(|e| e.to_string())?;
     pdfcraft_cos::write_full(&doc, &pdfcraft_cos::SaveOptions::default()).map_err(|e| e.to_string())
+}
+
+fn render_one(renderer: &mut PageRenderer, page: usize, scale: f32, grayscale: bool, colour: Option<&pdfcraft_print::colour::ManagedColour>) -> Result<(String, Vec<u8>), String> {
+    let r = renderer.render(RenderRequest { page, scale, tag: PRINT_TAG, ..Default::default() });
+    if let Some(e) = r.error { return Err(format!("page {}: {e}", page + 1)); }
+    let mut rgba = r.rgba.to_vec();
+    over_white(&mut rgba, grayscale);
+    if let Some(colour) = colour {
+        colour.convert(&mut rgba).map_err(|e| format!("page {}: {e}", page + 1))?;
+    }
+    // Grayscale pages already contain equal RGB channels. Encode only one channel,
+    // losslessly, instead of three identical channels. Keep ICC-managed output unchanged.
+    let png = if grayscale && colour.is_none() {
+        let samples = rgba.as_chunks::<4>().0.iter().map(|p| p[0]).collect();
+        let image = craft_image_codecs::Image::from_u8(r.width, r.height, craft_image_codecs::ChannelLayout::Gray, samples)
+            .map_err(|e| e.to_string())?;
+        let opts = craft_image_codecs::EncodeOptions { png_compression: craft_image_codecs::PngCompression::Fast, ..Default::default() };
+        craft_image_codecs::encode(&image, craft_image_codecs::Format::Png, &opts).map_err(|e| e.to_string())?
+    } else {
+        encode_png(r.width, r.height, &rgba)?
+    };
+    Ok((format!("page-{}.png", page + 1), png))
 }
 
 /// Premultiplied RGBA composed over white paper (opaque), in grey when asked (Rec. 601 luma).

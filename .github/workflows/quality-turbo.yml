@@ -1,0 +1,40 @@
+name: Quality Turbo Windows x64
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: windows-2025
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - name: Rust 1.95
+        shell: pwsh
+        run: |
+          rustup toolchain install 1.95.0 --profile minimal
+          rustup default 1.95.0
+      - name: Translations
+        shell: pwsh
+        run: |
+          git clone https://github.com/storytold/craft-i18n.git "$env:RUNNER_TEMP/craft-i18n"
+          $rev = (Get-Content craft-i18n.rev -Raw).Trim()
+          git -C "$env:RUNNER_TEMP/craft-i18n" checkout $rev
+          "CRAFT_I18N_DIR=$env:RUNNER_TEMP/craft-i18n" >> $env:GITHUB_ENV
+          "CRAFT_I18N_REQUIRED=1" >> $env:GITHUB_ENV
+      - name: Test print engine
+        run: cargo test --locked -p pdfcraft-engine printing_as_image_sends_pictures_instead_of_pages
+      - name: Test transparency
+        run: cargo test --locked -p pdfcraft-engine spooler::tests
+      - name: Test lossless tiling
+        run: cargo test --locked -p pdfcraft-optimize --test tiles
+      - name: Build release
+        run: cargo build --locked --release -p pdfcraft
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PdfCraft-Quality-Turbo-Windows-x64
+          path: |
+            target/release/pdfcraft.exe
+            QUALITY-TURBO-V2.md
+            Quality-Turbo.ps1
+          if-no-files-found: error

@@ -280,15 +280,18 @@ impl Session {
                 return Err(EditError::Print(MARKS_AS_PICTURES.into()));
             }
             let mut distinct: Vec<usize> = Vec::new();
+            let mut indices = std::collections::HashMap::new();
             for &p in &settings.pages {
-                if !distinct.contains(&p) {
+                indices.entry(p).or_insert_with(|| {
+                    let index = distinct.len();
                     distinct.push(p);
-                }
+                    index
+                });
             }
             let bytes = print_raster::rasterize(doc, &distinct, raster, settings.content).map_err(EditError::Print)?;
             let pictures = pdfcraft_cos::Document::open(Arc::new(bytes)).map_err(|e| EditError::Print(e.to_string()))?;
             let remapped = print::Settings {
-                pages: settings.pages.iter().map(|p| distinct.iter().position(|d| d == p).unwrap_or(0)).collect(),
+                pages: settings.pages.iter().map(|p| indices.get(p).copied().unwrap_or(0)).collect(),
                 content: print::Content::Document,
                 raster: None,
                 ..settings.clone()

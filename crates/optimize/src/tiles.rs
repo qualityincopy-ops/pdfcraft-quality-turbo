@@ -225,22 +225,52 @@ fn tiles(doc: &Document, image: &Stream, budget: &mut ImageBudget) -> Option<Til
         Some(_) => return None,
     };
     let mut tiles = Vec::new();
-    // Overlapping tiles blend a see-through pixel twice ([`OVERLAP`]).
+    // Keep decoding and the shared ImageBudget on the caller. Compress independent tiles
+    // concurrently, without sharing the PDF parser or mutating objects on workers.
     let overlap = if soft { 0 } else { OVERLAP };
-    for y in spans(dims.1, overlap) {
-        for x in spans(dims.0, overlap) {
-            let tile = |s: &Stream, samples: &StoredSamples| -> Option<Stream> {
+    let positions: Vec<_> = spans(dims.1, overlap)
+        .flat_map(|y| spans(dims.0, overlap).map(move |x| (x, y)))
+        .collect();
+    let workers = tile_workers();
+    for batch in positions.chunks(workers) {
+        let mut prepared = Vec::with_capacity(batch.len());
+        for &(x, y) in batch {
+            let prepare = |s: &Stream, samples: &StoredSamples| -> Option<(Dict, Vec<u8>)> {
                 let dict = tile_dict(doc, &s.dict, (x.1.saturating_sub(x.0), y.1.saturating_sub(y.0)), samples.bits_per_component);
-                Some(Stream::flate(dict, &samples.cut(dims.0, x, y)?))
+                Some((dict, samples.cut(dims.0, x, y)?))
             };
             let mask_tile = match &mask {
-                Some((m, samples)) => Some(tile(m, samples)?),
+                Some((m, samples)) => Some(prepare(m, samples)?),
                 None => None,
             };
-            tiles.push(Tile { x, y, image: tile(image, &samples)?, mask: mask_tile });
+            prepared.push((x, y, prepare(image, &samples)?, mask_tile));
+        }
+        if prepared.len() == 1 {
+            tiles.extend(prepared.into_iter().map(compress_tile));
+        } else {
+            let compressed = std::thread::scope(|scope| {
+                let handles: Vec<_> = prepared.into_iter().map(|tile| scope.spawn(move || compress_tile(tile))).collect();
+                // Join every worker even if one panics; never store a partial image.
+                handles.into_iter().map(|h| h.join().ok()).collect::<Vec<_>>()
+            });
+            for tile in compressed { tiles.push(tile?); }
         }
     }
     Some(Tiles { size: dims, tiles, mask_key })
+}
+
+type TileSamples = (Dict, Vec<u8>);
+type PreparedTile = ((u32, u32), (u32, u32), TileSamples, Option<TileSamples>);
+
+fn compress_tile((x, y, (dict, data), mask): PreparedTile) -> Tile {
+    Tile { x, y, image: Stream::flate(dict, &data), mask: mask.map(|(dict, data)| Stream::flate(dict, &data)) }
+}
+
+fn tile_workers() -> usize {
+    if cfg!(target_arch = "wasm32") { return 1; }
+    let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
+    let requested = std::env::var("PDFCRAFT_TURBO_THREADS").ok().and_then(|v| v.parse::<usize>().ok()).unwrap_or(4).clamp(1, 4);
+    cores.min(requested)
 }
 
 /// The dictionary of a tile `w` × `h` of the image whose dictionary is `image`: what paints its

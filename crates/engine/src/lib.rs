@@ -47,6 +47,7 @@ pub mod optimizer;
 mod page_filter;
 mod pictures;
 pub mod print_raster;
+mod quality_turbo;
 pub mod printcheck;
 mod protection;
 mod rename;

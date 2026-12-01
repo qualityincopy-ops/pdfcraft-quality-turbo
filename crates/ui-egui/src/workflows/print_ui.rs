@@ -550,7 +550,9 @@ impl PdfCraftApp {
         // `settings` words its errors for the person already.
         let settings = self.print_draft.settings(doc.info.pages.len(), &labels)?;
         let name = doc.name.clone();
+        let turbo_started = web_time::Instant::now();
         let bytes = self.session.print_pdf(id, &settings).map_err(|e| e.to_string())?;
+        log::info!("Quality Turbo: compose={}ms, bytes={}", turbo_started.elapsed().as_millis(), bytes.len());
         let to_printer = self.print_draft.printer.is_some();
         let sent = match self.print_draft.printer.clone() {
             #[cfg(target_arch = "wasm32")]
@@ -596,16 +598,21 @@ impl PdfCraftApp {
                 // (#5131): work on the whole file, kept off the UI thread with the rest.
                 // A GDI (v3) driver gets transparent sheets flattened (#6155, #5838, #5940); XPS (v4)
                 // drivers print them as they are.
+                let started = std::time::Instant::now();
                 let flatten = job.printer.as_deref().is_some_and(spool::gdi_driver);
                 let bytes = pdfcraft_engine::spooler::spooler_copy(bytes, &mut job, flatten);
-                match &spooler {
+                log::info!("Quality Turbo: spool preparation={}ms, bytes={}", started.elapsed().as_millis(), bytes.len());
+                let send_started = std::time::Instant::now();
+                let result = match &spooler {
                     Some(submit) => submit(&bytes, &job),
                     None => spool::submit_with_progress(&bytes, &job, &mut |sent, sheets| {
                         progress.set(sent, sheets);
                         wake.wake();
                     })
                     .map_err(|e| e.to_string()),
-                }
+                };
+                log::info!("Quality Turbo: spool submission={}ms", send_started.elapsed().as_millis());
+                result
             })
             .unwrap_or_else(|_| Err("the print job stopped unexpectedly".into()))
         });
