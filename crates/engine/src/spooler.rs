@@ -127,8 +127,7 @@ pub fn flattened(bytes: Arc<Vec<u8>>, dpi: f64) -> Option<Vec<u8>> {
     guard(|| {
         let mut doc = pdfcraft_cos::Document::open(bytes.clone()).ok()?;
         let pages = pdfcraft_model::pages(&doc);
-        let transparent: Vec<usize> =
-            pages.iter().enumerate().filter(|(_, p)| pdfcraft_preflight::page_uses_transparency(&doc, &p.dict)).map(|(i, _)| i).collect();
+        let transparent = pdfcraft_preflight::transparent_page_indices(&doc, &pages);
         if transparent.is_empty() {
             return None;
         }

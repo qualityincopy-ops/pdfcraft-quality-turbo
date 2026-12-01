@@ -1,0 +1,174 @@
+Two-sided	Frente e verso
+Two-sided:	Frente e verso:
+One-sided	Somente frente
+Long edge	Borda longa (livro)
+Short edge	Borda curta (calendário)
+Long-edge	Borda longa (livro)
+Short-edge	Borda curta (calendário)
+Printer default	Padrão da impressora
+Printer's default	Padrão da impressora
+Default printer	Impressora padrão
+Printer	Impressora
+Printer:	Impressora:
+Destination	Destino
+Copies	Cópias
+Copies:	Cópias:
+Collate	Agrupar cópias
+Print in grayscale	Imprimir em tons de cinza
+Grayscale	Tons de cinza
+Black and white	Preto e branco
+Color	Cor
+Properties	Propriedades
+Properties…	Propriedades…
+Printer properties	Propriedades da impressora
+Print	Imprimir
+Print…	Imprimir…
+Printing…	Imprimindo…
+Print preview	Prévia de impressão
+Preview	Prévia
+Save as PDF	Salvar como PDF
+Save as PDF…	Salvar como PDF…
+Page Setup…	Configurar página…
+Paper	Papel
+Paper:	Papel:
+Paper size	Tamanho do papel
+Paper source	Bandeja de papel
+Orientation	Orientação
+Orientation:	Orientação:
+Portrait	Retrato
+Landscape	Paisagem
+Auto portrait/landscape	Retrato/paisagem automático
+Page Sizing & Handling	Dimensionamento e manuseio de páginas
+Size	Tamanho
+Fit	Ajustar à página
+Fit to page	Ajustar à página
+Actual size	Tamanho real
+Shrink oversized pages	Reduzir páginas muito grandes
+Custom scale	Escala personalizada
+Custom scale:	Escala personalizada:
+Pages to Print	Páginas a imprimir
+All	Todas
+Current page	Página atual
+Pages	Páginas
+Selected pages	Páginas selecionadas
+All pages in range	Todas as páginas do intervalo
+Odd pages only	Somente páginas ímpares
+Even pages only	Somente páginas pares
+More options:	Mais opções:
+Reverse pages	Inverter ordem das páginas
+Poster	Pôster
+Multiple	Múltiplas
+Booklet	Livreto
+Label	Etiqueta
+Pages per sheet:	Páginas por folha:
+Page order:	Ordem das páginas:
+Horizontal reversed	Horizontal invertida
+Vertical reversed	Vertical invertida
+Horizontal	Horizontal
+Vertical	Vertical
+Cut and stack	Cortar e empilhar
+Print page border	Imprimir borda da página
+Auto-rotate pages	Girar páginas automaticamente
+Both sides	Ambos os lados
+Front side only	Somente frente
+Back side only	Somente verso
+Booklet subset:	Lados do livreto:
+Binding:	Encadernação:
+Left	Esquerda
+Right	Direita
+Advanced	Avançado
+Print as image	Imprimir como imagem
+Resolution:	Resolução:
+Comments & Forms	Comentários e formulários
+Document and markups	Documento e marcações
+Document and stamps	Documento e carimbos
+Form fields only	Somente campos de formulário
+Document	Documento
+Custom…	Personalizar…
+Custom	Personalizado
+Match page at 100%	Ajustar papel à página em 100%
+Detecting paper…	Detectando papel…
+Reading the printer's settings…	Lendo as configurações da impressora…
+Reset to printer defaults	Restaurar padrões da impressora
+This printer offers no settings of its own.	Esta impressora não oferece configurações próprias.
+No printers were found. Check that the printer is installed and the print spooler is running, then open Print again.	Nenhuma impressora encontrada. Verifique se a impressora está instalada e se o spooler está em execução. Depois, abra a impressão novamente.
+Cut and stack needs Two-sided: Off. Print single-sided sheets.	Cortar e empilhar exige impressão somente frente. Imprima folhas de um lado só.
+Open	Abrir
+Open…	Abrir…
+Open...	Abrir...
+Open file	Abrir arquivo
+Open files	Abrir arquivos
+Save	Salvar
+Save…	Salvar…
+Save as	Salvar como
+Save as…	Salvar como…
+Save As	Salvar como
+Save As…	Salvar como…
+Save (Ctrl+S)	Salvar (Ctrl+S)
+Print (Ctrl+P)	Imprimir (Ctrl+P)
+Open (Ctrl+O)	Abrir (Ctrl+O)
+Open a document first	Abra um documento primeiro
+Close	Fechar
+Close tab	Fechar aba
+Close Tab	Fechar aba
+Reopen Closed Tab	Reabrir aba fechada
+Close all tabs	Fechar todas as abas
+Cancel	Cancelar
+Apply	Aplicar
+OK	OK
+Done	Concluir
+Back	Voltar
+Next	Avançar
+Finish	Finalizar
+Remove	Remover
+Add	Adicionar
+Delete	Excluir
+Edit	Editar
+View	Exibir
+File	Arquivo
+Help	Ajuda
+Window	Janela
+Tools	Ferramentas
+Settings	Configurações
+Preferences	Preferências
+Preferences…	Preferências…
+Appearance	Aparência
+Display theme	Tema da interface
+Light gray	Claro
+Dark gray	Escuro
+Use system setting	Usar configuração do sistema
+Page display	Exibição da página
+Search	Pesquisar
+Find	Localizar
+Export	Exportar
+Import	Importar
+Select all	Selecionar tudo
+Copy	Copiar
+Paste	Colar
+Cut	Recortar
+Undo	Desfazer
+Redo	Refazer
+Rename…	Renomear…
+Password	Senha
+Error	Erro
+Warning	Aviso
+Loading…	Carregando…
+Processing…	Processando…
+Saving…	Salvando…
+Ready	Pronto
+Retry	Tentar novamente
+Dismiss	Dispensar
+Don't save	Não salvar
+Save anyway	Salvar mesmo assim
+Recover	Recuperar
+Allow	Permitir
+Deny	Negar
+Width	Largura
+Height	Altura
+Name	Nome
+Columns	Colunas
+Rows	Linhas
+Overlap:	Sobreposição:
+Tile scale:	Escala dos blocos:
+Cut marks	Marcas de corte
+Turn upside down (180°)	Girar de cabeça para baixo (180°)

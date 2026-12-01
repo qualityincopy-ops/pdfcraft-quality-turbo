@@ -2,6 +2,7 @@
 //! results. Every area opens its dialogs through [`open`] or [`open_over`] and reads its answers in its own pass.
 
 use craft::review::ui::signature::SignaturePadDialog;
+use craft::print::ui::HostedPrint;
 use craft::ui::dialog::{DialogId, StackDialog, dialog_id};
 use craft::ui::patterns::form_dialogs::{DialogFields, HostedParamDialog};
 
@@ -12,7 +13,31 @@ use crate::PdfCraftApp;
 /// stored on the pass its dialog finished and taken once, so a second pass routes nothing twice.
 pub(crate) fn run(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
     let ctx = ui.ctx().clone();
+    app.close_stale_print(&ctx);
+    // Quality Turbo V12: the shared numeric widget may interpret a wheel or a
+    // pointer drag as a new copy count. Keep the count across such input passes,
+    // before print_pass reads it or submits a job. Do not consume the wheel:
+    // the dialog's existing scroll areas can still handle it normally.
+    let pointer_adjustment = ui.input(|input| {
+        let wheel = input.events.iter().any(|event| matches!(event, egui::Event::MouseWheel { .. }));
+        let drag = input.pointer.primary_down()
+            && input.events.iter().any(|event| matches!(event, egui::Event::PointerMoved(_)));
+        let typing = input.events.iter().any(|event| matches!(event, egui::Event::Text(_) | egui::Event::Paste(_)));
+        copies_pointer_only(wheel, drag, typing)
+    });
+    let previous_copies = if pointer_adjustment {
+        app.dialogs.get::<HostedPrint>().map(|dialog| dialog.state().settings.copies)
+    } else {
+        None
+    };
     app.dialogs.run(ui);
+    if let Some(previous) = previous_copies
+        && let Some(dialog) = app.dialogs.get_mut::<HostedPrint>()
+        && dialog.state().settings.copies != previous
+    {
+        dialog.state_mut().settings.copies = previous;
+        ctx.request_repaint();
+    }
     windows(app, ui);
     results(app, &ctx);
 }
@@ -113,4 +138,23 @@ fn results(app: &mut PdfCraftApp, ctx: &egui::Context) {
 fn param_ok(app: &mut PdfCraftApp, key: &str) -> Option<DialogFields> {
     let result = app.dialogs.take_by_id::<HostedParamDialog>(dialog_id(key))?;
     result.ok().map(|r| r.fields)
+}
+
+// Typing and pasting remain available. Only pointer-only adjustments are rejected.
+fn copies_pointer_only(wheel: bool, drag: bool, typing: bool) -> bool {
+    (wheel || drag) && !typing
+}
+
+#[cfg(test)]
+mod quality_turbo_copy_input_tests {
+    use super::copies_pointer_only;
+
+    #[test]
+    fn quality_turbo_copies_pointer_input_policy() {
+        assert!(copies_pointer_only(true, false, false));
+        assert!(copies_pointer_only(false, true, false));
+        assert!(!copies_pointer_only(false, false, false));
+        assert!(!copies_pointer_only(false, false, true));
+        assert!(!copies_pointer_only(true, false, true));
+    }
 }

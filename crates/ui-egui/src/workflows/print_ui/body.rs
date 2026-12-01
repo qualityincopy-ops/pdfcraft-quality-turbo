@@ -172,6 +172,10 @@ pub(super) fn build(d: &PrintDraft, sizes: &[(f64, f64)], units: Unit, has_area:
     sections
 }
 
+pub(super) fn document_section(name: &str) -> PrintSection {
+    PrintSection::new(lbl(format!("Documento: {name}")), Vec::new())
+}
+
 fn content_row(d: &PrintDraft) -> Param {
     let opts = options(
         &CONTENT,

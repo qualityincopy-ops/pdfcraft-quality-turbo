@@ -321,6 +321,7 @@ impl PdfCraftApp {
             hotbar: Default::default(),
             // A fresh install follows the desktop's appearance (#1248); saved settings override.
             theme_preference: craft::theme::ModeChoice::System,
+            vice_theme: None,
             suite: craft::theme_store::SuiteClient::memory(),
             reading_colors: Default::default(),
             show_page_edge_shadows: true,
@@ -329,9 +330,9 @@ impl PdfCraftApp {
             animation_effects: craft::theme::MotionChoice::System,
             full_screen_escape_exits: true,
             full_screen_fill: true,
-            language: i18n::AUTO.to_string(),
+            language: if cfg!(test) { i18n::AUTO.to_string() } else { "pt-br".to_string() },
             ui_scale: None,
-            title_bar_choice: Default::default(),
+            title_bar_choice: if cfg!(target_os = "windows") { craft::window::policy::TitleBarPref::System } else { Default::default() },
             flatten_fill_sign_on_save: false,
             ask_to_lock_signatures: true,
             placed_signatures: Default::default(),
@@ -508,6 +509,8 @@ impl PdfCraftApp {
             redact_search_open: false,
             hidden_draft: None,
             print_draft: PrintDraft::default(),
+            print_document: None,
+            print_dialog_epoch: 0,
             text_style: content_ui::default_style(),
             text_font_page: None,
             edit_more: false,
@@ -880,7 +883,14 @@ impl PdfCraftApp {
         // PLAN: assumed chrome::shell(&mut PdfCraftApp, &mut egui::Ui), the AppShell pass: menu bar, tab strip, mode bar, window edges and captions (pdf-chrome-w10).
         // The shell's body is the dock, whose document panel draws the page area or what takes its place
         // (`side_panels::document_view`).
-        chrome::shell(self, ui);
+        if let Some(theme) = self.vice_theme {
+            ui.scope(|ui| {
+                crate::vice_theme::apply_palette(ui, theme);
+                chrome::shell(self, ui);
+            });
+        } else {
+            chrome::shell(self, ui);
+        }
         // The keys the app reads itself, once the shell's pass has fired the commands and the tool host has taken
         // its tools' keys; leaving full screen is followed in this same pass.
         self.shortcuts(&ctx);

@@ -142,6 +142,7 @@ pub fn show(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
     let pinned_tools: Vec<&'static ToolGroup> = app.pinned_tools.iter().filter_map(|id| catalog::group(id)).collect();
     let recommended: Vec<&'static ToolGroup> = RECOMMENDED.iter().filter(|id| !app.is_tool_pinned(id)).filter_map(|id| catalog::group(id)).collect();
     let community_card = !app.community_card_closed;
+    let vice_theme = app.vice_theme;
     let asked = RefCell::new(Vec::new());
 
     // PLAN: assumed fields `recent_view: RecentView` and `recent_sort: RecentSort` on PdfCraftApp (pdf-hub-w1).
@@ -158,6 +159,7 @@ pub fn show(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
         .pinned_title(tl!("Folders").to_string())
         .drop_hint(tl!("Files you open in PdfCraft appear here").to_string())
         .section(StartPlace::BeforeRecent, |ui, _| {
+            if let Some(theme) = vice_theme { crate::vice_theme::hero(ui, theme, false); }
             let _ = Text::new(tl!("Welcome to PdfCraft").to_string()).role(TypeRole::Display).show(ui);
             let _ = Text::new(tl!("An open-source PDF workbench — local, private, and scriptable.").to_string()).show(ui);
             if community_card {

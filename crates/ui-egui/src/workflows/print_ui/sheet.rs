@@ -21,6 +21,8 @@ fn lbl(text: impl AsRef<str>) -> Label {
 /// What the layout of this pass says, for [`build`].
 #[derive(Clone, Copy)]
 pub(super) struct SheetInput<'a> {
+    pub document: pdfcraft_engine::DocId,
+    pub generation: u64,
     /// The draft; `d.sheet` is already clamped to `sheets`.
     pub d: &'a PrintDraft,
     /// The document's page sizes.
@@ -47,7 +49,7 @@ pub(super) fn build(
     source: &dyn ThumbSource<PrintPage>,
     ctx: &egui::Context,
 ) -> (PrintSheet, Option<PanePager>) {
-    let SheetInput { d, sizes: _, labels: _, settings, sheets, too_much_creep, paper_px: _ } = input;
+    let SheetInput { d, sizes: _, labels: _, settings, sheets, too_much_creep, paper_px: _, .. } = input;
     let count = sheets.len();
     let pager = PanePager { shown: d.sheet + 1, count, shown_label: None, back: d.sheet > 0, next: d.sheet + 1 < count, unit: PagerUnit::Sheet };
     let paper = vec2(d.paper_size().0 as f32, d.paper_size().1 as f32);
@@ -82,7 +84,7 @@ fn shown_sheet(
         let Some(&size) = sizes.get(page) else { continue };
         let priority = if on_sheet.contains(&page) { Priority::VISIBLE } else { Priority::NEAR };
         let request = ThumbRequest::for_cell(size.0.max(size.1) as f32 * scale / ppp, ppp);
-        let state = thumbs.state(ctx, source, &PrintPage { page, grayscale: d.grayscale }, &request, priority);
+        let state = thumbs.state(ctx, source, &PrintPage { document: input.document, generation: input.generation, page, grayscale: d.grayscale }, &request, priority);
         states.entry(page).or_insert(state);
     }
 

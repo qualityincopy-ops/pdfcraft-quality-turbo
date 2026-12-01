@@ -932,6 +932,14 @@ pub fn page_uses_transparency(doc: &Document, page: &Dict) -> bool {
     transparency::page_painting(doc, page, &mut transparency::Shared::default()).paints_transparently
 }
 
+/// Find transparent pages in order, sharing resource analysis across the document.
+pub fn transparent_page_indices(doc: &Document, pages: &[pdfcraft_model::Page]) -> Vec<usize> {
+    let mut shared = transparency::Shared::default();
+    pages.iter().enumerate().filter_map(|(i, page)| {
+        transparency::page_painting(doc, &page.dict, &mut shared).paints_transparently.then_some(i)
+    }).collect()
+}
+
 fn check_transparency(
     doc: &Document,
     pages: &[pdfcraft_model::Page],

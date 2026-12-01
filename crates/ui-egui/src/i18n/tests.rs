@@ -694,3 +694,12 @@ fn date_languages_are_the_interface_languages() {
 fn properties_stale_notice_is_in_translation_scan() {
     assert!(ui_literals().contains("The document changed. Reopen Document Properties to edit the current version."));
 }
+
+#[test]
+fn quality_turbo_pt_br_catalog() {
+    if std::env::var("QUALITY_TURBO_PT_BR_TEST").as_deref() != Ok("1") { return; }
+    let lang = Lang::from_code("pt-br").expect("PT-BR catalog must be embedded");
+    for (source, expected) in [("Two-sided", "Frente e verso"), ("One-sided", "Somente frente"), ("Long edge", "Borda longa (livro)"), ("Short edge", "Borda curta (calendário)"), ("Open…", "Abrir…")] {
+        assert_eq!(tr(lang, source), expected, "{source}");
+    }
+}

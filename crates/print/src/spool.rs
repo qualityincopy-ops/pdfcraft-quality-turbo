@@ -797,6 +797,17 @@ pub fn show_printer_properties(printer: &str, parent: Option<isize>) -> Result<O
     }
 }
 
+/// Native per-job preferences seeded from PdfCraft, not persistent Windows defaults.
+#[cfg(windows)]
+pub fn quality_turbo_driver_dialog(printer: &str, parent: Option<isize>, duplex: Option<Duplex>, copies: u32, collate: bool) -> Result<Option<(Option<Duplex>, Option<u32>, Option<bool>)>, crate::PrintError> {
+    if let Some(dll) = missing_print_dll() { return Err(unavailable(dll)); }
+    let defaults = craft_print::rgb::default_settings(printer).map_err(|e| crate::PrintError::Spool(e.to_string()))?;
+    let input = windows_duplex::dialog_settings(&defaults, duplex, copies, collate)?;
+    let Some(output) = craft_print::rgb::settings_dialog(printer, Some(&input), parent).map_err(|e| crate::PrintError::Spool(e.to_string()))? else { return Ok(None); };
+    let (copies, collate) = windows_duplex::dialog_counts(&output);
+    Ok(Some((windows_duplex::duplex(&output)?, copies, collate)))
+}
+
 /// The PPD language codes (`*cupsLanguages`, the `ll` of `*ll.Translation`) to try for a UI
 /// language code, most specific first: `pt-br` → `pt_BR`, `pt`; `zh-hans` → `zh_CN`, `zh`.
 // Read only by the CUPS path; the tests exercise it everywhere.

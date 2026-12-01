@@ -1746,3 +1746,45 @@ fn each_printer_keeps_what_it_last_printed_with_across_a_restart() {
     gone.settle();
     assert_eq!(setup(&gone), office);
 }
+
+#[test]
+fn quality_turbo_refuses_print_after_document_switch() {
+    let mut app = print_opened_with(None);
+    let ctx = egui::Context::default();
+    let original = app.active_ids().unwrap().1;
+    app.open_bytes(&ctx, "second.pdf", None, include_bytes!("../data/form.pdf").to_vec()).unwrap();
+    assert_ne!(app.active_ids().unwrap().1, original);
+    let error = app.print_now(&ctx).err().expect("must not submit a stale print dialog");
+    assert!(error.contains("O documento mudou"), "{error}");
+}
+
+/// A stale preview must disappear, and reopening Print must submit the second PDF's actual sheets.
+#[test]
+fn quality_turbo_prints_second_document_after_switch() {
+    let mut h = harness();
+    list_printers(&mut h, &["Office"]);
+    let sent = Arc::new(Mutex::new(Vec::<(String, usize)>::new()));
+    let capture = sent.clone();
+    h.state_mut().spooler = Some(Arc::new(move |pdf: &[u8], job: &spool::Job| {
+        let doc = pdfcraft_cos::Document::open(Arc::new(pdf.to_vec())).map_err(|e| e.to_string())?;
+        capture.lock().unwrap().push((job.title.clone(), pdfcraft_model::pages(&doc).len()));
+        Ok(String::new())
+    }));
+    h.open();
+    h.settle();
+    let first = h.state().active_ids().unwrap().1;
+    let ctx = h.ctx.clone();
+    h.state_mut().open_bytes(&ctx, "second.pdf", None, crate::support::fixtures::pdf_pages(3)).unwrap();
+    assert_ne!(first, h.state().active_ids().unwrap().1);
+    h.run_steps(3);
+    assert!(!h.is_open(), "stale dialog must close");
+    assert!(sent.lock().unwrap().is_empty(), "switching alone must not print");
+    h.open();
+    h.settle();
+    assert_eq!(h.pager(), (1, 3));
+    h.ok();
+    h.run_print();
+    let sent = sent.lock().unwrap();
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0], ("second.pdf".to_owned(), 3));
+}

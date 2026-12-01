@@ -131,6 +131,9 @@ fn all_tools(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
     if clicked(craft::ui::buttons::Link::new(tl!(more).to_owned()).show(ui).response()) {
         app.all_tools_expanded = !app.all_tools_expanded;
     }
+    if let Some(theme) = app.vice_theme {
+        crate::vice_theme::gallery(ui, theme);
+    }
 }
 
 /// A line of a tool's detail list.

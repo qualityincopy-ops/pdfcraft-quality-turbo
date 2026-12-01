@@ -1,0 +1,3 @@
+# Quality Turbo V5 — revisão de segurança de impressão
+
+Base: V4 completa (inclui V2/V3). Fecha o painel de impressão obsoleto antes de desenhar ou receber entrada. Identifica cada abertura do painel por uma geração independente para impedir que a resposta de um seletor de arquivo anterior confirme ou libere o painel novo. Mantém o arquivo de saída vinculado aos bytes originais. Adiciona teste de regressão com duas abas, conferindo título e número de páginas dos bytes enviados ao spooler simulado. Workflow executa ambos os testes quality_turbo_ antes do build release. Mantém orçamento de trabalho de 6144 MiB e até quatro workers. Não compilado localmente; testes reais de Windows, driver, temas e qualidade de impressão pendentes.

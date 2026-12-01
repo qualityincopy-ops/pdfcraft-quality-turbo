@@ -50,7 +50,7 @@ fn supported_default(value: Option<Duplex>, support: impl FnOnce() -> Option<boo
 /// DM_DUPLEX. Values are DMDUP_SIMPLEX, DMDUP_VERTICAL and DMDUP_HORIZONTAL, respectively.
 /// Return `None` when DM_DUPLEX is absent, or a spool error for a malformed field or an
 /// unrecognized declared value. Layout: <https://learn.microsoft.com/windows/win32/api/wingdi/ns-wingdi-devmodew>.
-fn duplex(settings: &craft_print::rgb::DevMode) -> Result<Option<Duplex>, PrintError> {
+pub(super) fn duplex(settings: &craft_print::rgb::DevMode) -> Result<Option<Duplex>, PrintError> {
     let bytes = settings.as_bytes();
     let invalid = || PrintError::Spool("the printer driver returned an invalid two-sided default; check its printing preferences".into());
     let fields = bytes.get(72..76).and_then(|b| <[u8; 4]>::try_from(b).ok()).map(u32::from_le_bytes).ok_or_else(invalid)?;
@@ -63,6 +63,39 @@ fn duplex(settings: &craft_print::rgb::DevMode) -> Result<Option<Duplex>, PrintE
         Some(3) => Ok(Some(Duplex::ShortEdge)),
         _ => Err(invalid()),
     }
+}
+
+/// Set only public fields in a copy of the driver's DEVMODE, preserving private bytes.
+/// The native dialog validates the resulting settings with its own driver.
+pub(super) fn dialog_settings(settings: &craft_print::rgb::DevMode, duplex: Option<Duplex>, copies: u32, collate: bool) -> Result<craft_print::rgb::DevMode, PrintError> {
+    let mut bytes = settings.as_bytes().to_vec();
+    let invalid = || PrintError::Spool("Configuração DEVMODE inválida".into());
+    let size = u16::from_le_bytes(bytes.get(68..70).ok_or_else(invalid)?.try_into().map_err(|_| invalid())?) as usize;
+    if size > bytes.len() || size < 102 { return Err(invalid()); }
+    let mut fields = u32::from_le_bytes(bytes[72..76].try_into().map_err(|_| invalid())?);
+    if let Some(choice) = duplex {
+        let value: i16 = match choice { Duplex::Off => 1, Duplex::LongEdge => 2, Duplex::ShortEdge => 3 };
+        bytes[94..96].copy_from_slice(&value.to_le_bytes());
+        fields |= 0x1000;
+    }
+    // Do not invent capabilities for copy/collation fields the driver does not advertise.
+    if fields & 0x100 != 0 {
+        bytes[86..88].copy_from_slice(&(copies.clamp(1, i16::MAX as u32) as i16).to_le_bytes());
+    }
+    if fields & 0x8000 != 0 {
+        bytes[100..102].copy_from_slice(&(if collate { 1i16 } else { 0i16 }).to_le_bytes());
+    }
+    bytes[72..76].copy_from_slice(&fields.to_le_bytes());
+    craft_print::rgb::DevMode::from_bytes(bytes).map_err(|e| PrintError::Spool(e.to_string()))
+}
+
+pub(super) fn dialog_counts(settings: &craft_print::rgb::DevMode) -> (Option<u32>, Option<bool>) {
+    let b = settings.as_bytes();
+    let fields = b.get(72..76).and_then(|v| v.try_into().ok()).map(u32::from_le_bytes).unwrap_or(0);
+    let read = |offset| b.get(offset..offset + 2).and_then(|v| v.try_into().ok()).map(i16::from_le_bytes);
+    let copies = if fields & 0x100 != 0 { read(86).filter(|v| *v > 0).map(|v| v as u32) } else { None };
+    let collate = if fields & 0x8000 != 0 { read(100).and_then(|v| match v { 0 => Some(false), 1 => Some(true), _ => None }) } else { None };
+    (copies, collate)
 }
 
 #[cfg(windows)]
@@ -97,6 +130,20 @@ mod tests {
         bytes[72..76].copy_from_slice(&fields.to_le_bytes());
         bytes[94..96].copy_from_slice(&value.to_le_bytes());
         craft_print::rgb::DevMode::from_bytes(bytes).unwrap()
+    }
+
+    #[test]
+    fn quality_turbo_driver_dialog_roundtrip() {
+        let original = settings(0x1000 | 0x100 | 0x8000, 1);
+        for choice in [Duplex::Off, Duplex::LongEdge, Duplex::ShortEdge] {
+            let edited = dialog_settings(&original, Some(choice), 12, true).unwrap();
+            assert_eq!(duplex(&edited).unwrap(), Some(choice));
+            assert_eq!(dialog_counts(&edited), (Some(12), Some(true)));
+            assert_eq!(duplex(&original).unwrap(), Some(Duplex::Off));
+        }
+        let unchanged = dialog_settings(&original, None, 2, false).unwrap();
+        assert_eq!(duplex(&unchanged).unwrap(), Some(Duplex::Off));
+        assert_eq!(dialog_counts(&unchanged), (Some(2), Some(false)));
     }
 
     #[test]

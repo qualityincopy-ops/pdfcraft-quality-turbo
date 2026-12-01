@@ -49,6 +49,10 @@ impl PdfCraftApp {
     /// Open the Print dialog, preselecting the default printer and reading papers in the background.
     pub fn open_print(&mut self) {
         let Some((i, id)) = self.active_ids() else { return };
+        // Never retarget a live dialog to another document. The next pass closes it.
+        if self.dialogs.get::<HostedPrint>().is_some() && self.print_document != Some(id) {
+            return;
+        }
         #[cfg(not(target_arch = "wasm32"))]
         let (printers, listening) = if self.printer_source.is_some() {
             // The list from the last time the dialog opened, until the fresh one arrives.
@@ -134,13 +138,29 @@ impl PdfCraftApp {
         let Some((sizes, _)) = self.page_geometry(id) else { return };
         let fields = body::fields_from_draft(&self.print_draft);
         let no_printers = state.printers.is_empty() && !state.discovering();
-        let sections = body::build(&self.print_draft, &sizes, self.units, self.print_draft.area.is_some(), no_printers);
+        let mut sections = body::build(&self.print_draft, &sizes, self.units, self.print_draft.area.is_some(), no_printers);
+        if let Some(doc) = self.session.get(id) {
+            sections.insert(0, body::document_section(&doc.name));
+        }
         let mut dialog = HostedPrint::new(state, fields, sections).layout(PrintLayout::Document).held_ok();
         dialog.set_driver(DriverControls::Properties);
         // A long fleet: the printer list searches, Save as PDF stays at its end (production 0c39992c9).
         dialog.set_printer_search(true);
         // PLAN: assumed `dialogs::host::open<D: StackDialog>(app: &mut PdfCraftApp, dialog: D)` (pdf-dialogs-w4).
+        self.print_dialog_epoch = self.print_dialog_epoch.wrapping_add(1);
+        self.print_document = Some(id);
         crate::dialogs::host::open(self, dialog);
+    }
+
+    /// Discard a stale dialog before drawing or accepting any input from it.
+    pub(crate) fn close_stale_print(&mut self, ctx: &egui::Context) {
+        if self.dialogs.get::<HostedPrint>().is_none() {
+            self.print_document = None;
+        } else if self.print_document.is_none() || self.print_document != self.active_ids().map(|(_, id)| id) {
+            self.dialogs.cancel::<HostedPrint>(ctx);
+            self.print_document = None;
+            self.notify_error("O documento mudou. Abra a impressão novamente na aba desejada.");
+        }
     }
 
     /// The printers the spooler lists right now, recorded as the last list.
@@ -192,10 +212,8 @@ impl PdfCraftApp {
     /// take them: `which`, `range`, `subset`, `reverse`, `handling`, `per_sheet`, `as_image` and the others of
     /// `body::fields_from_draft`; the printer is `settings.destination`.
     pub(crate) fn print_pass(&mut self, ctx: &egui::Context) {
-        let Some((_, id)) = self.active_ids() else {
-            self.dialogs.cancel::<HostedPrint>(ctx);
-            return;
-        };
+        self.close_stale_print(ctx);
+        let Some((_, id)) = self.active_ids().filter(|(_, id)| self.print_document == Some(*id)) else { return };
         let Some(dialog) = self.dialogs.get_mut::<HostedPrint>() else { return };
         let refresh = dialog.take_refresh();
         let settings = dialog.state().settings.clone();
@@ -272,6 +290,8 @@ impl PdfCraftApp {
         // PLAN: assumed DocPages::new(&Session, DocId) -> DocPages (pdf-canvas-w10)
         let pages = DocPages::new(&self.session, id);
         let input = SheetInput {
+            document: id,
+            generation: self.session.get(id).map_or(0, |doc| doc.edit_generation()),
             d: &self.print_draft,
             sizes: &sizes,
             labels: &labels,
@@ -285,7 +305,10 @@ impl PdfCraftApp {
         let settings_valid = settings_result.is_ok();
         let d = &self.print_draft;
         let new_fields = body::fields_from_draft(d);
-        let sections = body::build(d, &sizes, self.units, d.area.is_some(), no_printers);
+        let mut sections = body::build(d, &sizes, self.units, d.area.is_some(), no_printers);
+        if let Some(doc) = self.session.get(id) {
+            sections.insert(0, body::document_section(&doc.name));
+        }
         let (duplex, booklet) = (duplex_to_ui(d.duplex), d.handling == Handling::Booklet);
 
         let Some(dialog) = self.dialogs.get_mut::<HostedPrint>() else { return };
@@ -297,6 +320,8 @@ impl PdfCraftApp {
         }
         // `apply_setup` can change two-sided; the dialog's other settings were just read from it.
         dialog.state_mut().settings.duplex = duplex;
+        dialog.state_mut().settings.copies = d.copies;
+        dialog.state_mut().settings.collate = d.collate;
         dialog.set_sections(sections);
         dialog.set_sheet(sheet);
         dialog.set_preview_pager(pager);
@@ -400,7 +425,22 @@ impl PdfCraftApp {
         let d = &mut self.print_draft;
         let Some(p) = d.printer.clone() else { return };
         if spool::HAS_PRINTER_PREFERENCES {
-            d.driver_error = spool::open_printer_preferences(&p).err().map(|e| e.to_string());
+            #[cfg(windows)]
+            {
+                let parent = winsafe::HWND::GetActiveWindow().map(|h| h.ptr() as isize);
+                d.driver_error = None;
+                match spool::quality_turbo_driver_dialog(&p, parent, d.duplex, d.copies, d.collate) {
+                    Ok(Some((duplex, copies, collate))) => {
+                        if duplex.is_some() { d.duplex = duplex; }
+                        if let Some(copies) = copies { d.copies = copies; }
+                        if let Some(collate) = collate { d.collate = collate; }
+                    }
+                    Ok(None) => {}
+                    Err(e) => d.driver_error = Some(e.to_string()),
+                }
+            }
+            #[cfg(not(windows))]
+            { d.driver_error = spool::open_printer_preferences(&p).err().map(|e| e.to_string()); }
             return;
         }
         let read = d.driver_options.as_ref().is_none_or(|(read_for, _)| *read_for != p) && d.driver_options_loading.as_deref() != Some(p.as_str());

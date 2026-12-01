@@ -1,0 +1,4 @@
+# Quality Turbo V6 — Português do Brasil
+Base: V5 integral. O workflow combina o catálogo oficial fixado em craft-i18n.rev com 174 entradas locais PT-BR para os controles de impressão e textos comuns. O idioma inicial é pt-br; preferências já gravadas são respeitadas. Outros idiomas permanecem disponíveis. A barra Open e o controle Page display passam por tradução explícita. O workflow testa a presença das traduções principais antes de gerar o EXE. O motor de impressão e os ajustes de desempenho da V5 não foram alterados.
+
+Não é uma auditoria exaustiva de todos os textos; catálogos externos, textos de driver e mensagens dinâmicas ainda podem apresentar inglês. O merge foi exercitado com catálogos de teste, não com o checkout oficial (indisponível neste ambiente). Compilação e inspeção visual no Windows pendentes.

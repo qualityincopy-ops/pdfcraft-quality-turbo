@@ -85,6 +85,76 @@ pub(crate) struct RunningPrint {
     pub(crate) count: Arc<super::job_count::JobCount>,
 }
 
+// Keep only the most recent prepared document in RAM. Exact byte equality, rather than a
+// filename or page count, protects against cross-tab reuse. Copies/duplex are job options,
+// not PDF preparation inputs. This cache never stores data on disk.
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Default)]
+struct PreparedPrintCache(Option<PreparedPrint>);
+
+#[cfg(not(target_arch = "wasm32"))]
+struct PreparedPrint {
+    input: Vec<u8>,
+    output: Arc<Vec<u8>>,
+    grayscale: bool,
+    driver_gray: bool,
+    flatten: bool,
+    grey_pages: bool,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl PreparedPrintCache {
+    const MAX_BYTES: usize = 256 << 20;
+
+    fn prepare(&mut self, bytes: Vec<u8>, job: &mut spool::Job, flatten: bool) -> Arc<Vec<u8>> {
+        self.prepare_with(bytes, job, flatten, pdfcraft_engine::spooler::spooler_copy)
+    }
+
+    fn prepare_with(&mut self, bytes: Vec<u8>, job: &mut spool::Job, flatten: bool,
+        prepare: impl FnOnce(Vec<u8>, &mut spool::Job, bool) -> Vec<u8>) -> Arc<Vec<u8>> {
+        let driver_gray = std::env::var("PDFCRAFT_TURBO_DRIVER_GRAY").ok().as_deref() == Some("1");
+        if let Some(entry) = &self.0 {
+            if entry.grayscale == job.grayscale && entry.driver_gray == driver_gray && entry.flatten == flatten && entry.input == bytes {
+                job.grey_pages = entry.grey_pages;
+                log::info!("Quality Turbo: prepared PDF cache hit; copies={}", job.copies);
+                return entry.output.clone();
+            }
+        }
+        self.0 = None;
+        // Leave the rest of the existing work budget available to the raster workers.
+        let input = (bytes.len() <= Self::MAX_BYTES / 2).then(|| bytes.clone());
+        let output = Arc::new(prepare(bytes, job, flatten));
+        if let Some(input) = input {
+            if input.len().saturating_add(output.len()) <= Self::MAX_BYTES {
+                self.0 = Some(PreparedPrint { input, output: output.clone(), grayscale: job.grayscale,
+                    driver_gray, flatten, grey_pages: job.grey_pages });
+            }
+        }
+        output
+    }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[test]
+fn quality_turbo_prepared_cache_exact_document_and_options() {
+    let mut cache = PreparedPrintCache::default();
+    let mut job = spool::Job::default();
+    let first = cache.prepare_with(vec![1], &mut job, false, |_, _, _| vec![7]);
+    job.copies = 12;
+    job.duplex = Some(spool::Duplex::LongEdge);
+    let second = cache.prepare_with(vec![1], &mut job, false, |_, _, _| panic!("must reuse preparation"));
+    assert!(Arc::ptr_eq(&first, &second));
+    assert_eq!(job.copies, 12);
+    assert_eq!(job.duplex, Some(spool::Duplex::LongEdge));
+    assert_eq!(*cache.prepare_with(vec![2], &mut job, false, |_, _, _| vec![8]), vec![8]);
+    assert_eq!(*cache.prepare_with(vec![2], &mut job, true, |_, _, _| vec![9]), vec![9]);
+    job.grayscale = true;
+    assert_eq!(*cache.prepare_with(vec![2], &mut job, true, |_, j, _| { j.grey_pages = true; vec![10] }), vec![10]);
+    job.grey_pages = false;
+    let _ = cache.prepare_with(vec![2], &mut job, true, |_, _, _| panic!("must reuse grey preparation"));
+    assert!(job.grey_pages);
+}
+
 /// The Print dialog's work in the background: the printer list, the per-printer reads and the
 /// jobs being spooled, each on a queue of the host's jobs.
 pub(crate) struct PrintTasks {
@@ -103,6 +173,8 @@ pub(crate) struct PrintTasks {
     /// The jobs being spooled, by ticket.
     #[cfg(not(target_arch = "wasm32"))]
     jobs: JobQueue<u64, Result<String, String>>,
+    #[cfg(not(target_arch = "wasm32"))]
+    prepared_cache: Arc<std::sync::Mutex<PreparedPrintCache>>,
     /// The jobs being spooled, oldest first.
     #[cfg(not(target_arch = "wasm32"))]
     running: Vec<RunningPrint>,
@@ -145,6 +217,7 @@ impl PrintTasks {
                     QueueOptions { lanes: TWO_SIDED_READS, name: "print-two-sided", order: QueueOrder::OldestFirst },
                 ),
                 jobs: JobQueue::new(jobs, wake.clone(), options("print-jobs")),
+                prepared_cache: Arc::new(std::sync::Mutex::new(PreparedPrintCache::default())),
                 running: Vec::new(),
                 next_ticket: 0,
                 papers_cache: std::collections::HashMap::new(),
@@ -526,6 +599,10 @@ impl PdfCraftApp {
     /// PDF without a preset path answers [`PrintStart::Picking`] once the save picker is showing;
     /// the file is written when the user has chosen where, and that write answers the held OK.
     pub fn print_now(&mut self, ctx: &egui::Context) -> Result<PrintStart, String> {
+        let active = self.active_ids().map(|(_, id)| id);
+        if self.dialogs.get::<HostedPrint>().is_some() && self.print_document != active {
+            return Err("O documento mudou. Abra a impressão novamente na aba desejada.".into());
+        }
         let discovering = self.dialogs.get::<HostedPrint>().is_some_and(|p| p.state().discovering());
         if still_looking(&self.print_draft, discovering) || self.print_draft.papers_loading() {
             return Err(tl!("Looking for printers…").to_string());
@@ -535,6 +612,9 @@ impl PdfCraftApp {
             return Err(tl!("A form field has text that can't be kept yet.").to_string());
         }
         let Some((_, id)) = self.active_ids() else { return Err(tl!("There is no document to print.").to_string()) };
+        if active != Some(id) {
+            return Err("O documento mudou. Abra a impressão novamente na aba desejada.".into());
+        }
         // A form's Will Print script runs first: what it changes is printed.
         if self.session.get(id).is_some_and(|d| d.allows_printing()) {
             let before = self.session.get(id).map(|d| d.edit_generation());
@@ -544,6 +624,9 @@ impl PdfCraftApp {
                 self.print_draft.crop_pages = None;
                 self.read_label_crops(id);
             }
+        }
+        if self.active_ids().map(|(_, id)| id) != Some(id) {
+            return Err("O documento mudou. Abra a impressão novamente na aba desejada.".into());
         }
         let Some(doc) = self.session.get(id) else { return Err(tl!("There is no document to print.").to_string()) };
         let labels: Vec<String> = doc.info.pages.iter().map(|p| p.label.clone()).collect();
@@ -592,6 +675,7 @@ impl PdfCraftApp {
         let progress = count.clone();
         let wake = self.print_tasks.wake.clone();
         let spooler = self.spooler.clone();
+        let prepared_cache = self.print_tasks.prepared_cache.clone();
         self.print_tasks.jobs.submit(ticket, Priority::VISIBLE, move |_| {
             pdfcraft_engine::guard(|| {
                 // On Windows grayscale makes the pages grey (#5806) and large pictures become tiles
@@ -600,8 +684,14 @@ impl PdfCraftApp {
                 // drivers print them as they are.
                 let started = std::time::Instant::now();
                 let flatten = job.printer.as_deref().is_some_and(spool::gdi_driver);
-                let bytes = pdfcraft_engine::spooler::spooler_copy(bytes, &mut job, flatten);
-                log::info!("Quality Turbo: spool preparation={}ms, bytes={}", started.elapsed().as_millis(), bytes.len());
+                log::info!("Quality Turbo: driver classification={}ms, copies={}, duplex={:?}, collate={}", started.elapsed().as_millis(), job.copies, job.duplex, job.collate);
+                let prepare_started = std::time::Instant::now();
+                let bytes = if cfg!(windows) {
+                    prepared_cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner).prepare(bytes, &mut job, flatten)
+                } else {
+                    Arc::new(pdfcraft_engine::spooler::spooler_copy(bytes, &mut job, flatten))
+                };
+                log::info!("Quality Turbo: spool preparation={}ms, bytes={}", prepare_started.elapsed().as_millis(), bytes.len());
                 let send_started = std::time::Instant::now();
                 let result = match &spooler {
                     Some(submit) => submit(&bytes, &job),
@@ -697,13 +787,16 @@ impl PdfCraftApp {
     fn save_print_pdf(&mut self, name: &str, bytes: Vec<u8>) -> Result<PrintStart, String> {
         let stem = name.trim_end_matches(".pdf").trim_end_matches(".PDF");
         let request = craft::host::PickRequest::save("print").file_name(format!("{stem} (print).pdf")).filter("PDF", &["pdf"]);
+        let epoch = self.print_dialog_epoch;
+        let owner = self.print_document;
         self.pick_file(request, None, move |app, _, picked| {
+            let same_dialog = app.print_dialog_epoch == epoch && app.print_document == owner;
             let answer = match picked {
                 // A picker that can't open refuses the held OK; only a cancel gives it back.
                 craft::host::Picked::Unavailable(reason) => Err(reason),
                 picked => match picked.first_path() {
                     None => {
-                        if let Some(print) = app.dialogs.get_mut::<HostedPrint>() {
+                        if same_dialog && let Some(print) = app.dialogs.get_mut::<HostedPrint>() {
                             print.release_ok();
                         }
                         return;
@@ -721,7 +814,7 @@ impl PdfCraftApp {
                     },
                 },
             };
-            if let Some(print) = app.dialogs.get_mut::<HostedPrint>() {
+            if same_dialog && let Some(print) = app.dialogs.get_mut::<HostedPrint>() {
                 print.answer_ok(answer.map_err(Into::into));
             }
         });

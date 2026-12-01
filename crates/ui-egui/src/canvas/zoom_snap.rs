@@ -189,7 +189,7 @@ impl PdfCraftApp {
         let Some((_, id)) = self.active_ids() else { return };
         let Some(height) = self.session.get(id).and_then(|d| d.info.pages.get(page)).map(|p| f64::from(p.height)) else { return };
         self.open_print();
-        if self.dialogs.is_open::<HostedPrint>() {
+        if self.dialogs.is_open::<HostedPrint>() && self.print_document == Some(id) {
             let [x0, y0, x1, y1] = view_rect.map(f64::from);
             let d = &mut self.print_draft;
             // The print crate takes the area in display space, y up.

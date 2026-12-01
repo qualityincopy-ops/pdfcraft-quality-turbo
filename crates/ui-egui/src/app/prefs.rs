@@ -70,6 +70,7 @@ impl PdfCraftApp {
     /// [`Self::root_env`] carries it.
     pub fn set_theme_preference(&mut self, preference: ModeChoice) {
         self.theme_preference = preference;
+        self.vice_theme = None;
     }
 
     /// Sets Preferences ▸ Animation effects; the next frame's [`Self::root_env`] carries it and
@@ -146,6 +147,7 @@ impl PdfCraftApp {
             pinned_folders_collapsed: json_text(&self.pinned.collapsed),
             pinned_tools: Some(self.pinned_tools.clone()),
             theme: Some(self.theme_preference),
+            vice_theme: self.vice_theme.map(|theme| theme.id().to_owned()),
             scroll_speed: Some(self.scroll_speed),
             invert_middle_drag: Some(self.invert_middle_drag),
             animation_effects: Some(self.animation_effects),
@@ -367,6 +369,10 @@ impl PdfCraftApp {
         }
         if let Some(preference) = s.theme {
             self.set_theme_preference(preference);
+        }
+        self.vice_theme = s.vice_theme.as_deref().and_then(crate::vice_theme::ViceTheme::from_id);
+        if self.vice_theme.is_some() {
+            self.theme_preference = ModeChoice::Dark;
         }
         if let Some(speed) = s.scroll_speed {
             self.scroll_speed = speed;

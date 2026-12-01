@@ -368,7 +368,9 @@ fn main() -> eframe::Result {
     let (title_bar, saved_lang) = {
         let settings = pdfcraft_ui_egui::settings::open();
         let saved = settings.get();
-        let title_bar = saved.layout.system_title_bar.map_or(Default::default(), |on| {
+        let title_bar = saved.layout.system_title_bar.map_or_else(|| {
+            if cfg!(target_os = "windows") { craft::window::policy::TitleBarPref::System } else { Default::default() }
+        }, |on| {
             if on { craft::window::policy::TitleBarPref::System } else { craft::window::policy::TitleBarPref::Integrated }
         });
         (title_bar, saved.behavior.language.clone())

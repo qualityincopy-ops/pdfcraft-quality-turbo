@@ -37,6 +37,7 @@ macro_rules! tl_ctx {
 }
 pub mod canvas;
 mod chrome;
+mod vice_theme;
 pub use combine_ui::{CombineView, Lock as CombineLock, SortKey};
 mod commands;
 pub mod control;
@@ -328,6 +329,7 @@ pub struct PdfCraftApp {
     pub(crate) hotbar: hotbar::Hotbar,
     /// Preferences ▸ Appearance: light, dark, or as the system says.
     pub theme_preference: craft::theme::ModeChoice,
+    pub(crate) vice_theme: Option<crate::vice_theme::ViceTheme>,
     /// The suite the Appearance page reads its themes from: an in-memory one, as PdfCraft keeps
     /// its own appearance in its settings rather than in the suite's shared selection.
     pub(crate) suite: craft::theme_store::SuiteClient,
@@ -728,6 +730,10 @@ pub struct PdfCraftApp {
     /// Remove hidden information, while it is open.
     pub hidden_draft: Option<HiddenDraft>,
     pub print_draft: PrintDraft,
+    /// Document that owns the current print dialog.
+    pub(crate) print_document: Option<DocId>,
+    /// Distinguishes successive print dialogs, including ones for the same document.
+    pub(crate) print_dialog_epoch: u64,
     /// The style new text gets (Edit a PDF ▸ Format text).
     pub text_style: pdfcraft_engine::AddedText,
     /// PDF font resource names are local to a document and page.

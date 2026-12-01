@@ -20,6 +20,8 @@ jobs:
           git clone https://github.com/storytold/craft-i18n.git "$env:RUNNER_TEMP/craft-i18n"
           $rev = (Get-Content craft-i18n.rev -Raw).Trim()
           git -C "$env:RUNNER_TEMP/craft-i18n" checkout $rev
+          python localization/apply_pt_br.py "$env:RUNNER_TEMP/craft-i18n"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           "CRAFT_I18N_DIR=$env:RUNNER_TEMP/craft-i18n" >> $env:GITHUB_ENV
           "CRAFT_I18N_REQUIRED=1" >> $env:GITHUB_ENV
       - name: Test print engine
@@ -28,13 +30,34 @@ jobs:
         run: cargo test --locked -p pdfcraft-engine spooler::tests
       - name: Test lossless tiling
         run: cargo test --locked -p pdfcraft-optimize --test tiles
+      - name: Test document switch safety
+        run: cargo test --locked -p pdfcraft-ui-egui --test it quality_turbo_
+      - name: Test Portuguese catalog
+        env:
+          QUALITY_TURBO_PT_BR_TEST: "1"
+        run: cargo test --locked -p pdfcraft-ui-egui --lib quality_turbo_pt_br_catalog
+      - name: Test driver settings synchronization
+        run: cargo test --locked -p pdfcraft-print quality_turbo_driver_dialog_roundtrip
+      - name: Test Vice theme settings
+        run: cargo test --locked -p pdfcraft-ui-egui --lib quality_turbo_vice_theme_ids
+      - name: Test prepared print cache
+        run: cargo test --locked -p pdfcraft-ui-egui --lib quality_turbo_prepared_cache_exact_document_and_options
+      - name: Test copies pointer input policy
+        run: cargo test --locked -p pdfcraft-ui-egui --lib quality_turbo_copies_pointer_input_policy
       - name: Build release
         run: cargo build --locked --release -p pdfcraft
       - uses: actions/upload-artifact@v4
         with:
-          name: PdfCraft-Quality-Turbo-Windows-x64
+          name: PdfCraft-Quality-Turbo-V12-Windows-x64
           path: |
             target/release/pdfcraft.exe
             QUALITY-TURBO-V2.md
+            QUALITY-TURBO-V6.md
+            QUALITY-TURBO-V7.md
+            QUALITY-TURBO-V8.md
+            QUALITY-TURBO-V9.md
+            QUALITY-TURBO-V10.md
+            QUALITY-TURBO-V11.md
+            QUALITY-TURBO-V12.md
             Quality-Turbo.ps1
           if-no-files-found: error

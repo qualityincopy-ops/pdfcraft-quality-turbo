@@ -79,7 +79,8 @@ pub(crate) fn strip(app: &mut PdfCraftApp, ui: &mut egui::Ui, place: Place) {
             let Some(item) = entries_ref.iter().find(|entry| &entry.key == key) else {
                 return Tab::new("").closable(false);
             };
-            let mut tab = Tab::new(item.label.clone()).closable(item.closable);
+            let label = if selected.as_ref() == Some(key) { format!("● {}", item.label) } else { item.label.clone() };
+            let mut tab = Tab::new(label).closable(item.closable);
             if item.modified {
                 tab = tab.modified();
             }
@@ -93,9 +94,37 @@ pub(crate) fn strip(app: &mut PdfCraftApp, ui: &mut egui::Ui, place: Place) {
         })
     };
 
-    let shown = show_strip_row(ui, place, entries.len(), make_strip, show_strip);
+    let documents: Vec<(StripTab, String)> = app.tabs_in(place).into_iter().filter_map(|i| {
+        let view = app.views.get(i)?;
+        let doc = app.session.get(view.id)?;
+        Some((StripTab::View(view.pane.key), doc.path.clone().unwrap_or_else(|| doc.name.clone())))
+    }).collect();
+    let mut document_choice = None;
+    let mut vice_choice = None;
+    let shown = show_strip_row(ui, place, entries.len(), make_strip, show_strip, app.vice_theme, &mut vice_choice,
+        &documents, selected.as_ref(), &mut document_choice);
+    if let Some(tab) = document_choice {
+        if let StripTab::View(key) = &tab {
+            if let Some(group) = app.tab_with_key(*key).and_then(|i| app.views.get(i)).and_then(|v| v.group) {
+                if let Some(g) = app.group_mut(group) { g.collapsed = false; }
+            }
+        }
+        select_strip_tab(app, tab);
+        ui.ctx().request_repaint();
+    }
+    if let Some(theme) = vice_choice {
+        app.set_theme_preference(craft::theme::ModeChoice::Dark);
+        app.vice_theme = Some(theme);
+        app.save_settings();
+        ui.ctx().request_repaint();
+    }
     let Ok(output) = shown else { return };
     let group_rects = paint_group_overlays(app, ui, &output.tab_rects);
+    if let Some(active) = &selected {
+        if let Some((_, rect)) = output.tab_rects.iter().find(|(key, _)| key == active) {
+            paint_active_tab(ui, *rect, app.vice_theme);
+        }
+    }
     let response = output.response.response.clone();
     handle_strip_output(app, ui, place, &entries, output);
     show_group_editor(app, ui, place, &seen_groups, &group_rects);
@@ -138,8 +167,7 @@ fn build_strip_entries(app: &mut PdfCraftApp, ui: &egui::Ui, place: Place) -> (V
         let tooltip = doc
             .path
             .as_ref()
-            .filter(|path| std::path::Path::new(path).file_name().is_some_and(|file| file.to_string_lossy() != doc.name.as_str()))
-            .cloned();
+            .cloned().or_else(|| Some(doc.name.clone()));
         entries.push(StripEntry {
             key: StripTab::View(view.pane.key),
             label: name,
@@ -178,6 +206,11 @@ fn show_strip_row<'a>(
     item_count: usize,
     mut make_strip: impl FnMut() -> TabStrip<'a, StripTab>,
     mut show_strip: impl FnMut(&mut egui::Ui, TabStrip<'a, StripTab>) -> TabStripOutput<StripTab>,
+    vice_theme: Option<crate::vice_theme::ViceTheme>,
+    vice_choice: &mut Option<crate::vice_theme::ViceTheme>,
+    documents: &[(StripTab, String)],
+    selected: Option<&StripTab>,
+    document_choice: &mut Option<StripTab>,
 ) -> Result<TabStripOutput<StripTab>, egui::Response> {
     if place != Place::Main {
         return Ok(show_strip(ui, make_strip()));
@@ -199,7 +232,7 @@ fn show_strip_row<'a>(
                 let end = slot.right().min(ui.clip_rect().right().max(slot.left()));
                 let left = at.min(slot.left()).min(end - held).max(strip.response.response.rect.left());
                 (
-                    egui::Rect::from_min_max(egui::pos2(left, slot.top()), egui::pos2(slot.right().max(left + 400.0), slot.bottom())),
+                    egui::Rect::from_min_max(egui::pos2(left, slot.top()), egui::pos2(slot.right().max(left + 540.0), slot.bottom())),
                     egui::Layout::left_to_right(egui::Align::Center),
                 )
             }
@@ -213,7 +246,55 @@ fn show_strip_row<'a>(
         };
         let builder = egui::UiBuilder::new().max_rect(room).layout(layout);
         let shown_open = ui.scope_builder(builder, |ui| {
-            Button::command("file.open").variant(craft::theme::Variant::GHOST).icon(IconId::new("plus")).show(ui).response.rect
+            let open = Button::command("file.open").label(tl!("Open…")).variant(craft::theme::Variant::GHOST).icon(IconId::new("plus")).show(ui).response.rect;
+            // Reserve the complete group in the tab strip, including the theme hitboxes.
+            let light = Button::command("view.theme.light")
+                .label(tl!("Light gray"))
+                .icon(IconId::new("sun"))
+                .show(ui)
+                .response.rect;
+            let dark = Button::command("view.theme.dark")
+                .label(tl!("Dark gray"))
+                .icon(IconId::new("moon"))
+                .show(ui)
+                .response.rect;
+            let mut occupied = open.union(light).union(dark);
+            // One compact menu keeps room for document tabs on smaller displays.
+            let label = vice_theme.map_or("GTA VI", |theme| theme.short_label());
+            let menu = ui.menu_button(label, |ui| {
+                for theme in crate::vice_theme::ViceTheme::ALL {
+                    if ui.selectable_label(vice_theme == Some(theme), theme.label()).clicked() {
+                        *vice_choice = Some(theme);
+                        ui.close();
+                    }
+                }
+            });
+            occupied = occupied.union(menu.response.rect);
+            if !documents.is_empty() {
+                let list = ui.menu_button(format!("PDFs ({})", documents.len()), |ui| {
+                    ui.set_min_width(240.0);
+                    let id = ui.id().with("quality-turbo-tab-filter");
+                    let mut filter = ui.ctx().data_mut(|d| d.get_temp::<String>(id).unwrap_or_default());
+                    ui.add(egui::TextEdit::singleline(&mut filter).hint_text("Localizar PDF…"));
+                    ui.ctx().data_mut(|d| d.insert_temp(id, filter.clone()));
+                    let filter = filter.to_lowercase();
+                    egui::ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
+                        for (key, name) in documents {
+                            if !name.to_lowercase().contains(&filter) { continue; }
+                            let current = selected == Some(key);
+                            let short = std::path::Path::new(name).file_name().map(|n| n.to_string_lossy()).unwrap_or_else(|| Cow::Borrowed(name));
+                            let text = egui::RichText::new(short.as_ref());
+                            let text = if current { text.strong() } else { text };
+                            if ui.selectable_label(current, text).on_hover_text(name).clicked() {
+                                *document_choice = Some(key.clone());
+                                ui.close();
+                            }
+                        }
+                    });
+                });
+                occupied = occupied.union(list.response.rect);
+            }
+            occupied
         });
         let drawn = shown_open.response.rect.width();
         let open = shown_open.inner;
@@ -230,7 +311,25 @@ fn show_strip_row<'a>(
     shown.ok_or(row.output)
 }
 
-/// The strip and Open overlap in layout. Only the unused strip after both moves the window.
+/// Draw above the tab's existing paint without adding a hitbox or covering its text.
+fn paint_active_tab(ui: &egui::Ui, rect: egui::Rect, theme: Option<crate::vice_theme::ViceTheme>) {
+    let accent = match theme {
+        Some(crate::vice_theme::ViceTheme::Sunset) => egui::Color32::from_rgb(255, 181, 116),
+        Some(crate::vice_theme::ViceTheme::Neon) => egui::Color32::from_rgb(239, 104, 219),
+        Some(crate::vice_theme::ViceTheme::Coast) => egui::Color32::from_rgb(96, 224, 205),
+        None if ui.visuals().dark_mode => egui::Color32::from_rgb(96, 165, 250),
+        None => egui::Color32::from_rgb(37, 99, 235),
+    };
+    let rect = rect.intersect(ui.clip_rect());
+    if !rect.is_positive() { return; }
+    let painter = ui.painter().with_clip_rect(rect);
+    painter.rect_filled(rect, 3.0, egui::Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 25));
+    painter.rect_stroke(rect, 3.0, egui::Stroke::new(1.5, accent), egui::StrokeKind::Inside);
+    let bar = egui::Rect::from_min_max(egui::pos2(rect.left(), (rect.bottom() - 4.0).max(rect.top())), rect.right_bottom());
+    painter.rect_filled(bar, 1.0, accent);
+}
+
+/// The strip and the Open/theme controls overlap in layout. Only unused space moves the window.
 fn window_drag_gap(ui: &mut egui::Ui, strip: egui::Rect, occupied: egui::Rect) {
     let mut gap = strip.intersect(ui.clip_rect());
     if ui.layout().prefer_right_to_left() {
