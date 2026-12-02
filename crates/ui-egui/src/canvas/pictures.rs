@@ -216,7 +216,7 @@ impl<'a> DocPages<'a> {
 
 impl PageSource for DocPages<'_> {
     fn page_revision(&self, page: usize) -> Option<PageRevision> {
-        let (document, page) = self.revisions?.of(page);
+        let (document, page) = self.revisions.map_or((self.edit_generation, 0), |r| r.of(page));
         Some(PageRevision { document, page })
     }
 
