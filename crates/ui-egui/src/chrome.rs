@@ -41,6 +41,7 @@ pub(crate) fn shell(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
         // with them, Home beside the lights and the tabs reading from the right (production 4448ee940).
         .title_follows_lights(true)
         .title_bar(|ui, _, app: &mut PdfCraftApp| title_bar(app, ui))
+        .top(Slot::new("quality-graphic-tools").visible(window_ui && cfg!(windows)), |ui, _, _app: &mut PdfCraftApp| quality_graphic_tools(ui))
         .top(Slot::new("modes").visible(modes_visible), |ui, _, app: &mut PdfCraftApp| mode_bar::show(app, ui))
         .start(
             Slot::new("view-rail-start").visible(fallback_rail && app.rail_side == craft::behavior::DockSide::Start),
@@ -142,4 +143,47 @@ mod page_position_tests {
         assert_eq!(page_position(0, 0, "i"), "0");
         assert_eq!(page_position(usize::MAX, 3, "x"), "3");
     }
+}
+
+fn quality_graphic_tools(ui: &mut egui::Ui) {
+    let key = egui::Id::new("quality-graphic-tool-error");
+    ui.horizontal_wrapped(|ui| {
+        ui.strong("Central gráfica");
+        for (label, executable) in [
+            ("Fotos 3×4", "Fotos3x4.exe"),
+            ("Polaroid", "PolaroidMaker.exe"),
+            ("Montador de fotos", "MontadorDeFotos.exe"),
+            ("Cartões de visita", "MontadorCartoes.exe"),
+        ] {
+            if ui.button(label).clicked() {
+                let result = launch_quality_tool(executable);
+                ui.ctx().data_mut(|d| d.insert_temp(key, result.err().unwrap_or_default()));
+            }
+        }
+    });
+    let error = ui.ctx().data_mut(|d| d.get_temp::<String>(key).unwrap_or_default());
+    if !error.is_empty() {
+        ui.horizontal_wrapped(|ui| {
+            ui.label(egui::RichText::new(error).color(ui.visuals().error_fg_color));
+            if ui.button("Fechar aviso").clicked() { ui.ctx().data_mut(|d| d.insert_temp(key, String::new())); }
+        });
+    }
+}
+
+#[cfg(windows)]
+fn launch_quality_tool(executable: &str) -> Result<(), String> {
+    let current = std::env::current_exe().map_err(|e| e.to_string())?;
+    let base = current.parent().ok_or_else(|| "Pasta do PDFCraft não localizada.".to_string())?;
+    let dir = base.join("QualityTools");
+    let path = dir.join(executable);
+    if !path.is_file() {
+        return Err(format!("{} não localizado. Extraia o pacote QualityTools ao lado do pdfcraft.exe.", executable));
+    }
+    std::process::Command::new(&path).current_dir(&dir).spawn().map_err(|e| format!("Não foi possível abrir {}: {}", executable, e))?;
+    Ok(())
+}
+
+#[cfg(not(windows))]
+fn launch_quality_tool(_executable: &str) -> Result<(), String> {
+    Err("Ferramentas gráficas disponíveis no Windows.".into())
 }

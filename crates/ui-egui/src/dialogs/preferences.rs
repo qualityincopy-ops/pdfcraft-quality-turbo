@@ -147,7 +147,7 @@ impl PrefsDraft {
             reopen_last_session: false,
             restore_last_view: true,
             reload_changed_files: true,
-            update_check_at_start: true,
+            update_check_at_start: false,
             show_secured_notice: true,
             recent_limit: crate::RECENT_FILES_DEFAULT,
             system_title_bar: false,
@@ -637,7 +637,7 @@ impl PreferencesDraft for Prefs<'_> {
         self.app.reopen_last_session = d.reopen_last_session;
         self.app.restore_last_view = d.restore_last_view;
         self.app.reload_changed_files = d.reload_changed_files;
-        self.app.update_check_at_start = d.update_check_at_start;
+        self.app.update_check_at_start = false;
         self.app.show_secured_notice = d.show_secured_notice;
         self.app.recent_limit = d.recent_limit;
         self.app.recent.truncate(d.recent_limit);
@@ -725,7 +725,7 @@ impl Prefs<'_> {
                 RowKind::Bool(d.restore_last_view),
             ));
             rows.push(RowSpec::new("general.reload", tl!("Reload documents when their files change on disk"), RowKind::Bool(d.reload_changed_files)));
-            rows.push(RowSpec::new("general.updates", tl!("Check for updates when PdfCraft starts"), RowKind::Bool(d.update_check_at_start)));
+
         }
         rows.push(RowSpec::new("general.secured_notice", tl!("Show a notice when a document is secured"), RowKind::Bool(d.show_secured_notice)));
         #[cfg(not(target_arch = "wasm32"))]
