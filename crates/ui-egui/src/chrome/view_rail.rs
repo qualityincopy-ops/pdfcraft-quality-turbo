@@ -66,10 +66,11 @@ pub(crate) fn show(app: &mut PdfCraftApp, ui: &mut Ui) {
     let of = crate::i18n::fmt(crate::i18n::t("Page {p} of {n}"), &[("p", &shown.to_string()), ("n", &page_count.to_string())]);
     Text::new(super::page_position(current, page_count, label)).role(TypeRole::Caption).tooltip(of).show(ui);
 
-    IconButton::command(IconId::new("chevron_left"), "view.previous_view").show(ui);
-    IconButton::command(IconId::new("chevron_right"), "view.next_view").show(ui);
     IconButton::command(IconId::new("chevron_up"), "view.previous_page").show(ui);
     IconButton::command(IconId::new("chevron_down"), "view.next_page").show(ui);
+
+    IconButton::command(IconId::new("rotate_cw"), "view.rotate.cw").show(ui);
+    IconButton::command(IconId::new("maximize_2"), "view.fit_toggle").show(ui);
 
     // The percent suffix and three digits need the rail's full width, not an icon button's width.
     let zoom_size = egui::vec2(ui.available_width(), field_size.y);
@@ -81,8 +82,6 @@ pub(crate) fn show(app: &mut PdfCraftApp, ui: &mut Ui) {
 
     IconButton::command(IconId::new("zoom_in"), "view.zoom.in").show(ui);
     IconButton::command(IconId::new("zoom_out"), "view.zoom.out").show(ui);
-    IconButton::command(IconId::new("maximize_2"), "view.fit_toggle").show(ui);
-    IconButton::command(IconId::new("rotate_cw"), "view.rotate.cw").show(ui);
 
     // The rows' marks come from the commands' checked state (the catalog), not from here.
     let display_icon = if view.view.display == PageDisplay::Single { "file-text" } else { "columns-2" };
@@ -105,6 +104,9 @@ pub(crate) fn show(app: &mut PdfCraftApp, ui: &mut Ui) {
             MenuItem::command(command).show(ui);
         }
     });
+
+    IconButton::command(IconId::new("chevron_left"), "view.previous_view").show(ui);
+    IconButton::command(IconId::new("chevron_right"), "view.next_view").show(ui);
 
     if rail_on_right {
         IconButton::command(IconId::new("panel_left"), "view.rail.left").show(ui);
