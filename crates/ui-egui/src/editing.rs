@@ -222,6 +222,7 @@ impl PdfCraftApp {
                 // drop its highlight now, not on the next frame (which only comes with the next input).
                 view.session.picked_image = None;
                 self.wake.wake();
+                ctx.request_repaint();
                 if matches!(edit, Edit::AddAnnotation(_)) {
                     // A released drawing's raster can come now: it will have the annotation.
                     view.session.comments.drawings_committed();
@@ -406,6 +407,7 @@ impl PdfCraftApp {
         let result = if undo { self.session.undo(id) } else { self.session.redo(id) };
         match result {
             Ok(label) => {
+                ctx.request_repaint();
                 if let Some(doc) = self.session.get(id)
                     && let Some(view) = self.views.get_mut(i)
                 {
