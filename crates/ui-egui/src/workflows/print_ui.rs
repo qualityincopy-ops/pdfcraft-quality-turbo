@@ -599,6 +599,7 @@ impl PdfCraftApp {
     /// PDF without a preset path answers [`PrintStart::Picking`] once the save picker is showing;
     /// the file is written when the user has chosen where, and that write answers the held OK.
     pub fn print_now(&mut self, ctx: &egui::Context) -> Result<PrintStart, String> {
+        if let Some(error) = &self.print_draft.driver_error { return Err(error.clone()); }
         let active = self.active_ids().map(|(_, id)| id);
         if self.dialogs.get::<HostedPrint>().is_some() && self.print_document != active {
             return Err("O documento mudou. Abra a impressão novamente na aba desejada.".into());

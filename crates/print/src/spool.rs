@@ -2,9 +2,11 @@
 //! stay in PdfCraft; these adapters retain the application's print-error surface.
 
 pub use craft_print::{
-    AUTO_SELECT, Duplex, HANDLED_OPTIONS, HAS_PRINTER_PREFERENCES, Job, Printer, PrinterOption, Scaling, apply_queue_defaults, lp_args,
+    AUTO_SELECT, DriverSettings, Duplex, HANDLED_OPTIONS, HAS_PRINTER_PREFERENCES, Job, Printer, PrinterOption, Scaling, apply_queue_defaults, lp_args,
     lpstat_command, parse_lpoptions, parse_lpstat, parse_lpstat_e, parse_ppd, parse_windows_printers, ppd_text, printers_parsed,
 };
+
+pub use craft_print::rgb;
 
 #[cfg(any(windows, test))]
 mod windows_duplex;
@@ -799,13 +801,25 @@ pub fn show_printer_properties(printer: &str, parent: Option<isize>) -> Result<O
 
 /// Native per-job preferences seeded from PdfCraft, not persistent Windows defaults.
 #[cfg(windows)]
-pub fn quality_turbo_driver_dialog(printer: &str, parent: Option<isize>, duplex: Option<Duplex>, copies: u32, collate: bool) -> Result<Option<(Option<Duplex>, Option<u32>, Option<bool>)>, crate::PrintError> {
+pub struct QualityDriverSelection {
+    pub settings: DriverSettings,
+    pub duplex: Option<Duplex>,
+    pub copies: Option<u32>,
+    pub collate: Option<bool>,
+}
+
+#[cfg(windows)]
+pub fn quality_turbo_driver_dialog(printer: &str, parent: Option<isize>, duplex: Option<Duplex>, copies: u32, collate: bool, previous: Option<&DriverSettings>) -> Result<Option<QualityDriverSelection>, crate::PrintError> {
     if let Some(dll) = missing_print_dll() { return Err(unavailable(dll)); }
-    let defaults = craft_print::rgb::default_settings(printer).map_err(|e| crate::PrintError::Spool(e.to_string()))?;
+    let _provider = print_ticket_provider();
+    let defaults = match previous.filter(|s| s.printer() == printer) {
+        Some(s) => s.dev_mode().clone(),
+        None => craft_print::rgb::default_settings(printer).map_err(|e| crate::PrintError::Spool(e.to_string()))?,
+    };
     let input = windows_duplex::dialog_settings(&defaults, duplex, copies, collate)?;
     let Some(output) = craft_print::rgb::settings_dialog(printer, Some(&input), parent).map_err(|e| crate::PrintError::Spool(e.to_string()))? else { return Ok(None); };
     let (copies, collate) = windows_duplex::dialog_counts(&output);
-    Ok(Some((windows_duplex::duplex(&output)?, copies, collate)))
+    Ok(Some(QualityDriverSelection { duplex: windows_duplex::duplex(&output)?, copies, collate, settings: DriverSettings::new(printer, output) }))
 }
 
 /// The PPD language codes (`*cupsLanguages`, the `ll` of `*ll.Translation`) to try for a UI

@@ -29,6 +29,12 @@ pub const CUSTOM_SCALE: std::ops::RangeInclusive<f64> = 1.0..=1000.0;
 /// The resolutions the Print dialog offers for Print as image, in dots per inch.
 pub const IMAGE_DPI: [f64; 3] = [150.0, 300.0, 600.0];
 
+#[derive(Clone, PartialEq)]
+pub struct PrivateDriverSettings(pub spool::DriverSettings);
+impl std::fmt::Debug for PrivateDriverSettings {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.write_str("PrivateDriverSettings([redacted])") }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct PrintDraft {
     /// The unit the sheet size is shown in (Preferences).
@@ -92,6 +98,7 @@ pub struct PrintDraft {
     pub driver_options: Option<(String, Vec<spool::PrinterOption>)>,
     /// Driver options set away from the printer's defaults, for `driver_options`' printer.
     pub driver_choices: std::collections::BTreeMap<String, String>,
+    pub driver_settings: Option<PrivateDriverSettings>,
     pub show_driver_options: bool,
     /// Why the printer's preferences window didn't open (Windows).
     pub driver_error: Option<String>,
@@ -161,6 +168,7 @@ impl Default for PrintDraft {
             current_page: 0,
             driver_options: None,
             driver_choices: Default::default(),
+            driver_settings: None,
             show_driver_options: false,
             driver_error: None,
             label_flip: false,
@@ -558,7 +566,26 @@ impl PrintDraft {
             // A user's custom label is not a keyword from the driver's media catalog.
             .chain(Some(print::paper_media_option((!self.paper_is_custom()).then(|| self.paper_name()).as_deref(), self.paper_size())))
             .collect(),
-            driver_settings: None,
+            driver_settings: self.driver_settings.as_ref().filter(|s| self.printer.as_deref() == Some(s.0.printer())).map(|s| s.0.clone()),
         }
+    }
+}
+
+#[cfg(test)]
+mod quality_v14_driver_tests {
+    use super::*;
+    #[test]
+    fn quality_v14_native_settings_reach_job_only_for_selected_printer() {
+        let mut bytes = vec![0x5a; 228];
+        bytes[68..70].copy_from_slice(&220u16.to_le_bytes());
+        bytes[70..72].copy_from_slice(&8u16.to_le_bytes());
+        let native = spool::DriverSettings::new("Office", craft_print_dev_mode(bytes));
+        let mut d = PrintDraft { printer: Some("Office".into()), driver_settings: Some(PrivateDriverSettings(native.clone())), ..Default::default() };
+        assert!(d.job("test").driver_settings == Some(native));
+        d.printer = Some("Other".into());
+        assert!(d.job("test").driver_settings.is_none());
+    }
+    fn craft_print_dev_mode(bytes: Vec<u8>) -> spool::rgb::DevMode {
+        spool::rgb::DevMode::from_bytes(bytes).unwrap()
     }
 }

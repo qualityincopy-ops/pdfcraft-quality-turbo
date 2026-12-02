@@ -110,6 +110,8 @@ impl PdfCraftApp {
             printer_picked: picked,
             units: self.units,
             printer: printer.clone(),
+            driver_settings: None,
+            driver_error: None,
             current_page: current,
             sheet: 0,
             selected,
@@ -247,8 +249,9 @@ impl PdfCraftApp {
             d.printer_picked = true;
         }
         body::draft_from_fields(d, &fields, &edited);
-        let printer_changed = chosen.is_some() && d.printer != before;
+        let printer_changed = d.printer != before;
         if printer_changed {
+            d.driver_settings = None;
             d.show_driver_options = false;
             d.driver_error = None;
             // What this printer was last printed with (#2001).
@@ -302,7 +305,7 @@ impl PdfCraftApp {
         };
         let (sheet, pager) = sheet::build(input, &thumbs, &pages, ctx);
         // Print waits while the page range or another setting names no job.
-        let settings_valid = settings_result.is_ok();
+        let settings_valid = settings_result.is_ok() && self.print_draft.driver_error.is_none();
         let d = &self.print_draft;
         let new_fields = body::fields_from_draft(d);
         let mut sections = body::build(d, &sizes, self.units, d.area.is_some(), no_printers);
@@ -429,8 +432,10 @@ impl PdfCraftApp {
             {
                 let parent = winsafe::HWND::GetActiveWindow().map(|h| h.ptr() as isize);
                 d.driver_error = None;
-                match spool::quality_turbo_driver_dialog(&p, parent, d.duplex, d.copies, d.collate) {
-                    Ok(Some((duplex, copies, collate))) => {
+                match spool::quality_turbo_driver_dialog(&p, parent, d.duplex, d.copies, d.collate, d.driver_settings.as_ref().map(|s| &s.0)) {
+                    Ok(Some(selection)) => {
+                        let spool::QualityDriverSelection { settings, duplex, copies, collate } = selection;
+                        d.driver_settings = Some(super::draft::PrivateDriverSettings(settings));
                         if duplex.is_some() { d.duplex = duplex; }
                         if let Some(copies) = copies { d.copies = copies; }
                         if let Some(collate) = collate { d.collate = collate; }
