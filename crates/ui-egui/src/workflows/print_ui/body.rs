@@ -159,15 +159,14 @@ fn handling_tabs(d: &PrintDraft) -> Param {
 /// The dialog's sections for this draft. `has_area` offers the selected area; `no_printers` says the spooler listed
 /// none.
 pub(super) fn build(d: &PrintDraft, sizes: &[(f64, f64)], units: Unit, has_area: bool, no_printers: bool) -> Vec<PrintSection> {
-    let mut sections = vec![paper_section(d, sizes, units, no_printers)];
+    let mut sections = vec![pages_section(d, sizes.len(), units, has_area), sizing_section(d)];
     if d.show_driver_options
         && let Some(section) = driver_section(d)
     {
         sections.push(section);
     }
-    sections.push(pages_section(d, sizes.len(), units, has_area));
-    sections.push(sizing_section(d));
     sections.push(PrintSection::new(lbl(tl!("Comments & Forms")), vec![content_row(d)]));
+    sections.push(paper_section(d, sizes, units, no_printers));
     sections.push(advanced_section(d));
     sections
 }
