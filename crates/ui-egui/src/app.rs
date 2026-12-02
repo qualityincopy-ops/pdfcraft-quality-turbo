@@ -320,7 +320,7 @@ impl PdfCraftApp {
             colour_picks: Default::default(),
             hotbar: Default::default(),
             // A fresh install follows the desktop's appearance (#1248); saved settings override.
-            theme_preference: craft::theme::ModeChoice::System,
+            theme_preference: craft::theme::ModeChoice::Light,
             vice_theme: None,
             suite: craft::theme_store::SuiteClient::memory(),
             reading_colors: Default::default(),
