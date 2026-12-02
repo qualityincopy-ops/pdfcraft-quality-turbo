@@ -112,6 +112,7 @@ pub struct DocPages<'a> {
     bytes: Arc<Vec<u8>>,
     config: RenderConfig,
     rotation: u16,
+    edit_generation: u64,
     revisions: Option<&'a PageRevisions>,
     reports: Option<RenderReports>,
 }
@@ -125,6 +126,7 @@ impl<'a> DocPages<'a> {
             bytes: document.map(|d| d.display.clone()).unwrap_or_default(),
             config: session.render_config(doc).unwrap_or_default(),
             rotation: 0,
+            edit_generation: document.map_or(0, |d| d.edit_generation()),
             revisions: None,
             reports: None,
         }
@@ -152,7 +154,7 @@ impl<'a> DocPages<'a> {
     }
 
     fn revision_of(&self, page: usize, request: &ThumbRequest, print: Option<bool>) -> Revision {
-        let generation = self.revisions.map_or((0, 0), |r| r.of(page));
+        let generation = self.revisions.map_or((self.edit_generation, 0), |r| r.of(page));
         let region = request.region.map(|r| [r.min.x.to_bits(), r.min.y.to_bits(), r.max.x.to_bits(), r.max.y.to_bits()]);
         Revision::of(&(generation, request.side, region, self.rotation, print))
     }
