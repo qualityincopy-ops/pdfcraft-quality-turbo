@@ -319,7 +319,7 @@ impl PdfCraftApp {
             recent_colours: Default::default(),
             colour_picks: Default::default(),
             hotbar: Default::default(),
-            // A fresh install follows the desktop's appearance (#1248); saved settings override.
+            // Quality Turbo: start with the light document workspace; saved settings override.
             theme_preference: craft::theme::ModeChoice::Light,
             vice_theme: None,
             suite: craft::theme_store::SuiteClient::memory(),
@@ -355,7 +355,7 @@ impl PdfCraftApp {
             spooler: None,
             two_sided_source: None,
             palette_open: false,
-            all_tools_expanded: false,
+            all_tools_expanded: true,
             all_tools_full: false,
             all_tools_query: String::new(),
             all_tools_tab: (None, false),
