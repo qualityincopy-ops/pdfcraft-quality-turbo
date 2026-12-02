@@ -1,6 +1,10 @@
 name: Quality Turbo Windows x64
 on:
   workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/quality-turbo.yml'
 permissions:
   contents: read
 jobs:
@@ -44,11 +48,13 @@ jobs:
         run: cargo test --locked -p pdfcraft-ui-egui --lib quality_turbo_prepared_cache_exact_document_and_options
       - name: Test copies pointer input policy
         run: cargo test --locked -p pdfcraft-ui-egui --lib quality_turbo_copies_pointer_input_policy
+      - name: Test page revision refresh
+        run: cargo test --locked -p pdfcraft-ui-egui --lib a_page_edit_makes_its_picture_a_new_revision_and_leaves_the_others
       - name: Build release
         run: cargo build --locked --release -p pdfcraft
       - uses: actions/upload-artifact@v4
         with:
-          name: PdfCraft-Quality-Turbo-V12-Windows-x64
+          name: PdfCraft-Quality-Turbo-V13-Windows-x64
           path: |
             target/release/pdfcraft.exe
             QUALITY-TURBO-V2.md
