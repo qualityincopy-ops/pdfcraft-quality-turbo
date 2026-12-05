@@ -100,6 +100,8 @@ fn title_bar(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
     let theme_label = format!("{}: {theme_label}", tl!("Display theme"));
     let out = TitleBar::new()
         .trailing(|ui, _| {
+            #[cfg(windows)]
+            quality_print_queue(ui);
             IconButton::command(IconId::new("circle-help"), "help.shortcuts").show(ui);
             let theme_button = IconButton::command(IconId::new(theme_icon), ThemeChoice::NextMode.command()).label(theme_label.clone()).show(ui);
             let opener = theme_button.response().clone();
@@ -186,4 +188,82 @@ fn launch_quality_tool(executable: &str) -> Result<(), String> {
 #[cfg(not(windows))]
 fn launch_quality_tool(_executable: &str) -> Result<(), String> {
     Err("Ferramentas gráficas disponíveis no Windows.".into())
+}
+
+#[cfg(windows)]
+fn quality_print_queue(ui: &mut egui::Ui) {
+    use std::sync::{Arc, Mutex};
+    use std::time::{Duration, Instant};
+    #[derive(Default)]
+    struct Queue {
+        last: Option<Instant>,
+        busy: bool,
+        data: Vec<serde_json::Value>,
+        error: String,
+    }
+    let id = egui::Id::new("quality-v17-print-queue");
+    let cache = ui.ctx().data_mut(|d| {
+        if let Some(c) = d.get_temp::<Arc<Mutex<Queue>>>(id) { c }
+        else {
+            let c = Arc::new(Mutex::new(Queue::default()));
+            d.insert_temp(id, c.clone());
+            c
+        }
+    });
+    let start = if let Ok(mut q) = cache.lock() {
+        let due = q.last.is_none_or(|t| t.elapsed() >= Duration::from_secs(3));
+        if due && !q.busy { q.busy = true; true } else { false }
+    } else { false };
+    if start {
+        let cache = cache.clone();
+        let ctx = ui.ctx().clone();
+        std::thread::spawn(move || {
+            use std::os::windows::process::CommandExt;
+            let script = r#"$ErrorActionPreference='Stop'; [Console]::OutputEncoding=[System.Text.Encoding]::UTF8; $jobs=@(Get-CimInstance Win32_PrintJob | Select-Object Name,Document,JobStatus,Status,Owner,PagesPrinted,TotalPages,Size,@{Name='Submitted';Expression={if($_.TimeSubmitted){$_.TimeSubmitted.ToString('dd/MM/yyyy HH:mm:ss')}}}); ConvertTo-Json -InputObject $jobs -Compress"#;
+            let result = std::process::Command::new("powershell.exe")
+                .args(["-NoProfile", "-NonInteractive", "-Command", script])
+                .creation_flags(0x08000000).output()
+                .map_err(|e| e.to_string()).and_then(|out| {
+                    if !out.status.success() { return Err(String::from_utf8_lossy(&out.stderr).into_owned()); }
+                    serde_json::from_slice::<Vec<serde_json::Value>>(&out.stdout).map_err(|e| e.to_string())
+                });
+            if let Ok(mut q) = cache.lock() {
+                q.busy = false;
+                q.last = Some(Instant::now());
+                match result { Ok(data) => { q.data = data; q.error.clear(); }, Err(e) => q.error = e }
+            }
+            ctx.request_repaint();
+        });
+    }
+    ui.ctx().request_repaint_after(Duration::from_secs(3));
+    let (rows, error, busy) = match cache.lock() {
+        Ok(q) => (q.data.clone(), q.error.clone(), q.busy),
+        Err(_) => return,
+    };
+    ui.menu_button(format!("Impressões ({})", rows.len()), |ui| {
+        ui.set_min_width(650.0);
+        if !error.is_empty() { ui.label(format!("Falha ao consultar fila: {error}")); }
+        if busy { ui.label("Consultando fila do Windows…"); }
+        if rows.is_empty() && error.is_empty() && !busy { ui.label("Nenhum trabalho na fila."); }
+        egui::ScrollArea::both().max_height(350.0).show(ui, |ui| {
+            egui::Grid::new("quality-print-jobs-grid").striped(true).show(ui, |ui| {
+                for heading in ["Impressora", "Documento", "Status", "Proprietário", "Páginas", "Tamanho", "Enviado"] { ui.strong(heading); }
+                ui.end_row();
+                for row in &rows {
+                    let val = |key: &str| row.get(key).filter(|v| !v.is_null()).map(|v| v.as_str().map(str::to_owned).unwrap_or_else(|| v.to_string())).unwrap_or_else(|| "—".into());
+                    let name = val("Name");
+                    ui.label(name.rsplit_once(',').map_or(name.as_str(), |(p, _)| p));
+                    ui.label(val("Document"));
+                    let status = val("JobStatus");
+                    ui.label(if status == "—" { val("Status") } else { status });
+                    ui.label(val("Owner"));
+                    ui.label(format!("{}/{}", val("PagesPrinted"), val("TotalPages")));
+                    let size = row.get("Size").and_then(|v| v.as_u64()).map(|n| format!("{:.2} MB", n as f64 / 1_048_576.0)).unwrap_or_else(|| "—".into());
+                    ui.label(size);
+                    ui.label(val("Submitted"));
+                    ui.end_row();
+                }
+            });
+        });
+    });
 }

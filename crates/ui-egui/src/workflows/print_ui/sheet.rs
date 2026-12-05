@@ -10,7 +10,7 @@ use craft_ui::runtime::env::Label;
 use egui::{Pos2, Rect, Vec2, pos2, vec2};
 use pdfcraft_engine::print::{self, Sheet};
 
-use super::draft::{Handling, PrintDraft};
+use super::draft::PrintDraft;
 use super::preview_rasters;
 use crate::canvas::pictures::PrintPage;
 
@@ -116,20 +116,7 @@ fn shown_sheet(
         .collect();
 
     let paper = Vec2::new(shown.size.0 as f32, shown.size.1 as f32);
-    let (w, h) = shown.size;
-    let readout = lbl(d.units.size(w, h));
     let borders = shown.borders.iter().map(|b| Rect::from_two_pos(to_paper(b[0], b[1]), to_paper(b[2], b[3]))).collect();
     let cuts = shown.lines.iter().map(|l| [to_paper(l[0], l[1]), to_paper(l[2], l[3])]).collect();
-    let mut notes = Vec::new();
-    if d.handling == Handling::Size
-        && let Some(p) = shown.placed.first()
-    {
-        let scale = p.matrix.0[0].hypot(p.matrix.0[1]) * 100.0;
-        notes.push(lbl(crate::i18n::fmt(tl!("PDF scale: {scale}%"), &[("scale", &format!("{scale:.2}"))])));
-        notes.push(lbl(tl!("Printer paper and scaling may differ. Check driver settings.")));
-        if (scale - 100.0).abs() > 0.01 {
-            notes.push(lbl(tl!("Drawing scale changes. Use Actual size for full-scale plans.")));
-        }
-    }
-    PrintSheet::pages(paper, pages, readout).borders(borders).cuts(cuts).notes(notes)
+    PrintSheet::pages(paper, pages, Label::default()).borders(borders).cuts(cuts)
 }
