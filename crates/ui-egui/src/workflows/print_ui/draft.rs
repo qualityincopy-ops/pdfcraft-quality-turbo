@@ -99,6 +99,7 @@ pub struct PrintDraft {
     /// Driver options set away from the printer's defaults, for `driver_options`' printer.
     pub driver_choices: std::collections::BTreeMap<String, String>,
     pub driver_settings: Option<PrivateDriverSettings>,
+    pub quality_preset: String,
     pub show_driver_options: bool,
     /// Why the printer's preferences window didn't open (Windows).
     pub driver_error: Option<String>,
@@ -169,6 +170,7 @@ impl Default for PrintDraft {
             driver_options: None,
             driver_choices: Default::default(),
             driver_settings: None,
+            quality_preset: String::new(),
             show_driver_options: false,
             driver_error: None,
             label_flip: false,

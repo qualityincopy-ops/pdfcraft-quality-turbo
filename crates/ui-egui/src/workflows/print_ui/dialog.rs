@@ -111,6 +111,7 @@ impl PdfCraftApp {
             units: self.units,
             printer: printer.clone(),
             driver_settings: None,
+            quality_preset: String::new(),
             driver_error: None,
             current_page: current,
             sheet: 0,
@@ -123,6 +124,7 @@ impl PdfCraftApp {
         if changed {
             self.print_draft.apply_setup();
         }
+        self.print_draft.orientation = print::Orientation::Auto;
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(p) = printer {
             self.read_papers_in_background(p.clone());
@@ -253,6 +255,22 @@ impl PdfCraftApp {
         #[cfg(windows)]
         if d.printer == before {
             if let Some(printer) = d.printer.clone() {
+                if edited.iter().any(|k| k == "quality_preset") {
+                    let preset = fields.text("quality_preset").unwrap_or("none");
+                    if preset == "none" { d.quality_preset.clear(); d.driver_error = None; }
+                    else {
+                        match quality_apply_preset(d, &printer, preset) {
+                            Ok(settings) => {
+                                d.driver_settings = Some(super::draft::PrivateDriverSettings(settings));
+                                d.quality_preset = preset.to_owned();
+                                d.driver_error = None;
+                                d.driver_options = Some((printer.clone(), spool::quality_quick_options(&printer, d.driver_settings.as_ref().map(|s| &s.0))));
+                            }
+                            Err(e) => { d.driver_error = Some(e); d.quality_preset.clear(); }
+                        }
+                    }
+                }
+                if edited.iter().any(|k| k.starts_with("driver.")) { d.quality_preset.clear(); }
                 for key in edited.iter().filter_map(|k| k.strip_prefix("driver.")) {
                     if let Some(value) = fields.text(&format!("driver.{key}")) {
                         match spool::quality_quick_apply(&printer, d.driver_settings.as_ref().map(|s| &s.0), key, value) {
@@ -276,6 +294,7 @@ impl PdfCraftApp {
         let printer_changed = d.printer != before;
         if printer_changed {
             d.driver_settings = None;
+            d.quality_preset.clear();
             d.driver_options = None;
             d.driver_options_loading = None;
             d.driver_choices.clear();
@@ -464,6 +483,7 @@ impl PdfCraftApp {
                 match spool::quality_turbo_driver_dialog(&p, parent, d.duplex, d.copies, d.collate, d.driver_settings.as_ref().map(|s| &s.0)) {
                     Ok(Some(selection)) => {
                         let spool::QualityDriverSelection { settings, duplex, copies, collate } = selection;
+                        d.quality_preset.clear();
                         d.driver_settings = Some(super::draft::PrivateDriverSettings(settings));
                         d.driver_options = Some((p.clone(), spool::quality_quick_options(&p, d.driver_settings.as_ref().map(|s| &s.0))));
                         d.driver_options_loading = None;
@@ -496,3 +516,23 @@ impl PdfCraftApp {
 
 /// A page's width and height in points.
 type PageSize = (f64, f64);
+
+#[cfg(windows)]
+fn quality_apply_preset(d: &PrintDraft, printer: &str, preset: &str) -> Result<spool::DriverSettings, String> {
+    if !matches!(preset, "cartao" | "foto" | "adesivo") { return Err("Predefinição desconhecida".into()); }
+    let mut next = d.driver_settings.as_ref().map(|s| s.0.clone());
+    for group in ["source", "media", "quality"] {
+        let options = spool::quality_quick_options(printer, next.as_ref());
+        let opt = options.iter().find(|o| o.group == group).ok_or_else(|| format!("Driver não oferece {group}; use Propriedades."))?;
+        let wanted: &[&str] = match (group, preset) {
+            ("source", _) => &["alimentador de papel traseiro", "rear paper feed", "rear feed", "rear paper feeder"],
+            ("media", "cartao") => &["cartão 1", "cartao 1", "card stock 1", "cardstock 1"],
+            ("media", _) => &["premium presentation paper"],
+            _ => &["alto", "alta", "high"],
+        };
+        let (value, _) = opt.choices.iter().find(|(key, label)| !key.is_empty() && wanted.iter().any(|w| label.trim().to_lowercase() == *w))
+            .ok_or_else(|| format!("Predefinição indisponível: {}. Use Propriedades.", opt.label))?;
+        next = Some(spool::quality_quick_apply(printer, next.as_ref(), &opt.key, value).map_err(|e| e.to_string())?);
+    }
+    next.ok_or_else(|| "Nenhuma configuração aplicada".into())
+}

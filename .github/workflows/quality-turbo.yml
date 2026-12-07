@@ -1,4 +1,4 @@
-name: Quality Turbo V18 Windows x64
+name: Quality Turbo V19 Windows x64
 on:
   workflow_dispatch:
   push:
@@ -67,7 +67,7 @@ jobs:
         run: cargo build --locked --release -p pdfcraft
       - uses: actions/upload-artifact@v4
         with:
-          name: PdfCraft-Quality-Turbo-V18-Windows-x64
+          name: PdfCraft-Quality-Turbo-V19-Windows-x64
           path: |
             target/release/pdfcraft.exe
             QUALITY-TURBO-V2.md

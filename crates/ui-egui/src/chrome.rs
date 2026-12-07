@@ -32,6 +32,8 @@ pub(crate) fn shell(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
     let modes_visible = !hidden.mode_bar(app.native_menu.is_some());
     let window_ui = !hidden.window_ui;
     let fallback_rail = window_ui && side_panels::rail_anchor(app).is_none();
+    #[cfg(windows)]
+    if window_ui { quality_print_queue(ui); }
     let out = AppShell::new(WindowKey::main())
         .toast_alignment(egui::Align2::CENTER_BOTTOM)
         .screen_mode(Bind::given(app.screen_mode))
@@ -100,8 +102,6 @@ fn title_bar(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
     let theme_label = format!("{}: {theme_label}", tl!("Display theme"));
     let out = TitleBar::new()
         .trailing(|ui, _| {
-            #[cfg(windows)]
-            quality_print_queue(ui);
             IconButton::command(IconId::new("circle-help"), "help.shortcuts").show(ui);
             let theme_button = IconButton::command(IconId::new(theme_icon), ThemeChoice::NextMode.command()).label(theme_label.clone()).show(ui);
             let opener = theme_button.response().clone();
@@ -240,13 +240,18 @@ fn quality_print_queue(ui: &mut egui::Ui) {
         Ok(q) => (q.data.clone(), q.error.clone(), q.busy),
         Err(_) => return,
     };
-    ui.menu_button(format!("Impressões ({})", rows.len()), |ui| {
-        ui.set_min_width(650.0);
+    let dark = ui.visuals().dark_mode;
+    let bg = if dark { egui::Color32::WHITE } else { egui::Color32::from_rgb(20, 23, 27) };
+    let fg = if dark { egui::Color32::BLACK } else { egui::Color32::WHITE };
+    egui::Frame::new().fill(bg).inner_margin(egui::Margin::same(5)).show(ui, |ui| {
+        ui.set_min_width(ui.available_width());
+        ui.visuals_mut().override_text_color = Some(fg);
+        ui.strong(format!("Fila de impressão ({})", rows.len()));
         if !error.is_empty() { ui.label(format!("Falha ao consultar fila: {error}")); }
         if busy { ui.label("Consultando fila do Windows…"); }
         if rows.is_empty() && error.is_empty() && !busy { ui.label("Nenhum trabalho na fila."); }
-        egui::ScrollArea::both().max_height(350.0).show(ui, |ui| {
-            egui::Grid::new("quality-print-jobs-grid").striped(true).show(ui, |ui| {
+        egui::ScrollArea::both().max_height(100.0).show(ui, |ui| {
+            egui::Grid::new("quality-print-jobs-grid").striped(false).show(ui, |ui| {
                 for heading in ["Impressora", "Documento", "Status", "Proprietário", "Páginas", "Tamanho", "Enviado"] { ui.strong(heading); }
                 ui.end_row();
                 for row in &rows {

@@ -172,6 +172,7 @@ pub(super) fn build(d: &PrintDraft, sizes: &[(f64, f64)], units: Unit, has_area:
                 rows.push(note(&format!("quick.{group}"), format!("{label}: {}", if d.driver_options_loading.is_some() { "Carregando..." } else { "Disponível em Propriedades" })));
             }
         }
+        rows.push(radio("quality_preset", lbl("Papel rápido"), vec![("none".into(), lbl("Manual")), ("cartao".into(), lbl("Papel cartão")), ("foto".into(), lbl("Papel foto")), ("adesivo".into(), lbl("Papel adesivo"))], if d.quality_preset.is_empty() { "none" } else { &d.quality_preset }));
         sections.push(PrintSection::new(lbl("Configurações do driver"), rows).untitled());
     }
     sections.extend([pages_section(d, sizes.len(), units, has_area), sizing_section(d)]);
@@ -481,6 +482,7 @@ pub(super) fn fields_from_draft(d: &PrintDraft) -> DialogFields {
     f.set("cut_marks", d.cut_marks);
     f.set("label_flip", d.label_flip);
     f.set("orientation", id_of(&ORIENTATION, d.orientation));
+    f.set("quality_preset", if d.quality_preset.is_empty() { "none" } else { &d.quality_preset });
     f.set("content", id_of(&CONTENT, d.content));
     f.set("as_image", d.as_image);
     f.set("dpi", (d.dpi.round() as u32).to_string());
