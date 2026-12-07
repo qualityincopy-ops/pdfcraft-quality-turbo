@@ -266,7 +266,7 @@ impl PdfCraftApp {
                                 d.driver_error = None;
                                 d.driver_options = Some((printer.clone(), spool::quality_quick_options(&printer, d.driver_settings.as_ref().map(|s| &s.0))));
                             }
-                            Err(e) => { d.driver_error = Some(e); d.quality_preset.clear(); }
+                            Err(e) => { d.driver_error = Some(e); d.quality_preset = "failed".into(); }
                         }
                     }
                 }
@@ -519,18 +519,21 @@ type PageSize = (f64, f64);
 
 #[cfg(windows)]
 fn quality_apply_preset(d: &PrintDraft, printer: &str, preset: &str) -> Result<spool::DriverSettings, String> {
-    if !matches!(preset, "cartao" | "foto" | "adesivo") { return Err("Predefinição desconhecida".into()); }
+    if !matches!(preset, "cartao" | "foto" | "adesivo" | "comum") { return Err("Predefinição desconhecida".into()); }
     let mut next = d.driver_settings.as_ref().map(|s| s.0.clone());
     for group in ["source", "media", "quality"] {
         let options = spool::quality_quick_options(printer, next.as_ref());
         let opt = options.iter().find(|o| o.group == group).ok_or_else(|| format!("Driver não oferece {group}; use Propriedades."))?;
         let wanted: &[&str] = match (group, preset) {
+            ("source", "comum") => &["gaveta de papel 1", "cassette 1", "tray 1", "paper cassette 1", "auto select", "seleção automática"],
+            ("media", "comum") => &["papel comum", "papel comum / bright white", "plain paper", "plain", "plain paper / bright white"],
+            ("quality", "comum") => &["normal", "standard", "padrão"],
             ("source", _) => &["alimentador de papel traseiro", "rear paper feed", "rear feed", "rear paper feeder"],
             ("media", "cartao") => &["cartão 1", "cartao 1", "card stock 1", "cardstock 1"],
             ("media", _) => &["premium presentation paper"],
             _ => &["alto", "alta", "high"],
         };
-        let (value, _) = opt.choices.iter().find(|(key, label)| !key.is_empty() && wanted.iter().any(|w| label.trim().to_lowercase() == *w))
+        let (value, _) = opt.choices.iter().find(|(key, label)| !key.is_empty() && wanted.iter().any(|w| label.trim().to_lowercase() == *w || label.to_lowercase().contains(w)))
             .ok_or_else(|| format!("Predefinição indisponível: {}. Use Propriedades.", opt.label))?;
         next = Some(spool::quality_quick_apply(printer, next.as_ref(), &opt.key, value).map_err(|e| e.to_string())?);
     }

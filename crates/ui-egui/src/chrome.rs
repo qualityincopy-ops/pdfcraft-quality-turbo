@@ -32,8 +32,6 @@ pub(crate) fn shell(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
     let modes_visible = !hidden.mode_bar(app.native_menu.is_some());
     let window_ui = !hidden.window_ui;
     let fallback_rail = window_ui && side_panels::rail_anchor(app).is_none();
-    #[cfg(windows)]
-    if window_ui { quality_print_queue(ui); }
     let out = AppShell::new(WindowKey::main())
         .toast_alignment(egui::Align2::CENTER_BOTTOM)
         .screen_mode(Bind::given(app.screen_mode))
@@ -43,6 +41,10 @@ pub(crate) fn shell(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
         // with them, Home beside the lights and the tabs reading from the right (production 4448ee940).
         .title_follows_lights(true)
         .title_bar(|ui, _, app: &mut PdfCraftApp| title_bar(app, ui))
+        .top(Slot::new("quality-live-print-queue").visible(window_ui && cfg!(windows)), |ui, _, _app: &mut PdfCraftApp| {
+            #[cfg(windows)]
+            quality_print_queue(ui);
+        })
         .top(Slot::new("quality-graphic-tools").visible(window_ui && cfg!(windows)), |ui, _, _app: &mut PdfCraftApp| quality_graphic_tools(ui))
         .top(Slot::new("modes").visible(modes_visible), |ui, _, app: &mut PdfCraftApp| mode_bar::show(app, ui))
         .start(
@@ -211,7 +213,7 @@ fn quality_print_queue(ui: &mut egui::Ui) {
         }
     });
     let start = if let Ok(mut q) = cache.lock() {
-        let due = q.last.is_none_or(|t| t.elapsed() >= Duration::from_secs(3));
+        let due = q.last.is_none_or(|t| t.elapsed() >= Duration::from_secs(1));
         if due && !q.busy { q.busy = true; true } else { false }
     } else { false };
     if start {
@@ -235,7 +237,7 @@ fn quality_print_queue(ui: &mut egui::Ui) {
             ctx.request_repaint();
         });
     }
-    ui.ctx().request_repaint_after(Duration::from_secs(3));
+    ui.ctx().request_repaint_after(Duration::from_secs(1));
     let (rows, error, busy) = match cache.lock() {
         Ok(q) => (q.data.clone(), q.error.clone(), q.busy),
         Err(_) => return,

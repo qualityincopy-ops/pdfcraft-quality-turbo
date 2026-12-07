@@ -22,7 +22,13 @@ fn quality_group(feature: &PrintFeature) -> Option<(&'static str, &'static str)>
         "JobInputBin" | "DocumentInputBin" | "PageInputBin" => Some(("source", "Origem do papel")),
         "PageMediaType" => Some(("media", "Tipo de papel")),
         "PageOutputQuality" => Some(("quality", "Qualidade")),
-        _ => None,
+        name => {
+            let n = name.to_ascii_lowercase();
+            if n.contains("inputbin") || n.contains("papersource") || n.contains("paperfeed") { Some(("source", "Origem do papel")) }
+            else if n.contains("mediatype") || n.contains("papertype") { Some(("media", "Tipo de papel")) }
+            else if n.contains("printquality") || n.contains("outputquality") { Some(("quality", "Qualidade")) }
+            else { None }
+        }
     }
 }
 fn quality_state(device: &PrinterDevice, previous: Option<&crate::DriverSettings>) -> Result<(PrintCapabilities, PrintTicketDocument), Error> {
@@ -40,7 +46,7 @@ pub fn quality_quick_options(printer: &str, previous: Option<&crate::DriverSetti
     let _guard = print_ticket_provider();
     let Ok(devices) = PrinterDevice::all() else { return Vec::new(); };
     let Some(device) = devices.into_iter().find(|d| d.name() == printer) else { return Vec::new(); };
-    let Ok((caps, doc)) = quality_state(&device, previous) else { return Vec::new(); };
+    let Ok((caps, doc)) = quality_state(&device, previous) else { return quality_gdi_options(printer, previous); };
     let mut result = Vec::<crate::PrinterOption>::new();
     for f in &caps.document.features {
         let Some((group, label)) = quality_group(f) else { continue; };
@@ -63,10 +69,14 @@ pub fn quality_quick_options(printer: &str, previous: Option<&crate::DriverSetti
         });
         result.push(crate::PrinterOption { key, label: label.into(), group: group.into(), choices, default });
     }
+    for fallback in quality_gdi_options(printer, previous) {
+        if !result.iter().any(|o| o.group == fallback.group) { result.push(fallback); }
+    }
     result
 }
 pub fn quality_quick_apply(printer: &str, previous: Option<&crate::DriverSettings>, key: &str, value: &str) -> Result<crate::DriverSettings, Error> {
     let _guard = print_ticket_provider();
+    if key.starts_with("gdi.") { return quality_gdi_apply(printer, previous, key, value); }
     let device = select_device(PrinterDevice::all().map_err(spool_error)?, Some(printer), None)?;
     let (caps, mut doc) = quality_state(&device, previous)?;
     let feature = caps.document.features.iter().find(|f| quality_group(f).is_some() && quality_id(&f.name) == key)
@@ -91,6 +101,118 @@ pub fn quality_quick_apply(printer: &str, previous: Option<&crate::DriverSetting
     }
     Ok(crate::DriverSettings::new(printer, dm))
 }
+
+fn quality_gdi_call(printer: &str, previous: Option<&crate::DriverSettings>, key: &str, value: &str) -> Result<String, Error> {
+    use std::os::windows::process::CommandExt;
+    let dm = match previous.filter(|s| s.printer() == printer) {
+        Some(s) => s.dev_mode().clone(),
+        None => rgb::default_settings(printer).map_err(spool_error)?,
+    };
+    let hex = dm.as_bytes().iter().map(|b| format!("{b:02x}")).collect::<Vec<_>>().join("");
+    let script = r#"
+$ErrorActionPreference='Stop'
+[Console]::OutputEncoding=[System.Text.Encoding]::UTF8
+Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public static class QPrint {
+[DllImport("winspool.drv", CharSet=CharSet.Unicode, SetLastError=true)] public static extern int DeviceCapabilities(string device,string port,short cap,IntPtr output,IntPtr dm);
+[DllImport("winspool.drv", CharSet=CharSet.Unicode, SetLastError=true)] public static extern bool OpenPrinter(string name,out IntPtr handle,IntPtr defaults);
+[DllImport("winspool.drv", SetLastError=true)] public static extern bool ClosePrinter(IntPtr handle);
+[DllImport("winspool.drv", CharSet=CharSet.Unicode, SetLastError=true)] public static extern int DocumentProperties(IntPtr hwnd,IntPtr handle,string name,IntPtr output,IntPtr input,int mode);
+}
+'@
+$p=$env:QUALITY_PRINTER
+$bytes=New-Object byte[] ($env:QUALITY_DM.Length/2)
+for($i=0;$i -lt $bytes.Length;$i++){$bytes[$i]=[Convert]::ToByte($env:QUALITY_DM.Substring($i*2,2),16)}
+$ptr=[Runtime.InteropServices.Marshal]::AllocHGlobal($bytes.Length)
+try {
+[Runtime.InteropServices.Marshal]::Copy($bytes,0,$ptr,$bytes.Length)
+if($env:QUALITY_KEY -eq '') {
+ foreach($g in @(@('source',6,12,2,24,88),@('media',35,34,4,64,196))) {
+  $n=[QPrint]::DeviceCapabilities($p,$null,$g[1],[IntPtr]::Zero,$ptr)
+  $m=[QPrint]::DeviceCapabilities($p,$null,$g[2],[IntPtr]::Zero,$ptr)
+  if($n -le 0 -or $n -gt 1024 -or $n -ne $m){continue}
+  $ids=[Runtime.InteropServices.Marshal]::AllocHGlobal($n*$g[3])
+  $names=[Runtime.InteropServices.Marshal]::AllocHGlobal($n*$g[4]*2)
+  try {
+   if([QPrint]::DeviceCapabilities($p,$null,$g[1],$ids,$ptr) -ne $n){continue}
+   if([QPrint]::DeviceCapabilities($p,$null,$g[2],$names,$ptr) -ne $n){continue}
+   $current=if($g[0] -eq 'source'){[BitConverter]::ToUInt16($bytes,88)}elseif($bytes.Length -ge 200){[BitConverter]::ToUInt32($bytes,196)}else{0}
+   for($j=0;$j -lt $n;$j++){
+    $id=if($g[3] -eq 2){[Runtime.InteropServices.Marshal]::ReadInt16($ids,$j*2) -band 65535}else{[Runtime.InteropServices.Marshal]::ReadInt32($ids,$j*4)}
+    $name=[Runtime.InteropServices.Marshal]::PtrToStringUni([IntPtr]::Add($names,$j*$g[4]*2),$g[4]).Split([char]0)[0].Trim()
+    if($name){Write-Output "$($g[0])|$id|$current|$name"}
+   }
+  }finally{[Runtime.InteropServices.Marshal]::FreeHGlobal($ids);[Runtime.InteropServices.Marshal]::FreeHGlobal($names)}
+ }
+ $flags=[BitConverter]::ToUInt32($bytes,72)
+ if(($flags -band 1024) -ne 0){
+  $current=[BitConverter]::ToInt16($bytes,90)
+  foreach($v in @(@(-1,'Rascunho'),@(-2,'Baixo'),@(-3,'Normal'),@(-4,'Alto'))){Write-Output "quality|$($v[0])|$current|$($v[1])"}
+ }
+}else{
+ $flags=[BitConverter]::ToUInt32($bytes,72)
+ $v=[int]$env:QUALITY_VALUE
+ switch($env:QUALITY_KEY){
+ 'gdi.source' {$at=88;$width=2;$flag=512}
+ 'gdi.media' {$at=196;$width=4;$flag=33554432}
+ 'gdi.quality' {$at=90;$width=2;$flag=1024}
+ default {throw 'Invalid field'}
+ }
+ if($bytes.Length -lt ($at+$width) -or [BitConverter]::ToUInt16($bytes,68) -lt ($at+$width)){throw 'Driver does not support this field'}
+ [Runtime.InteropServices.Marshal]::WriteInt32($ptr,72,($flags -bor $flag))
+ if($width -eq 2){[Runtime.InteropServices.Marshal]::WriteInt16($ptr,$at,[int16]$v)}else{[Runtime.InteropServices.Marshal]::WriteInt32($ptr,$at,$v)}
+ $handle=[IntPtr]::Zero
+ if(![QPrint]::OpenPrinter($p,[ref]$handle,[IntPtr]::Zero)){throw 'OpenPrinter failed'}
+ try{
+ $size=[QPrint]::DocumentProperties([IntPtr]::Zero,$handle,$p,[IntPtr]::Zero,[IntPtr]::Zero,0)
+ if($size -le 0 -or $size -gt 1048576){throw 'Invalid driver size'}
+ $out=[Runtime.InteropServices.Marshal]::AllocHGlobal($size)
+ try{
+ if([QPrint]::DocumentProperties([IntPtr]::Zero,$handle,$p,$out,$ptr,10) -ne 1){throw 'Driver refused settings'}
+ $actual=if($width -eq 2){[Runtime.InteropServices.Marshal]::ReadInt16($out,$at)}else{[Runtime.InteropServices.Marshal]::ReadInt32($out,$at)}
+ if($actual -ne $v){throw 'Driver changed requested setting'}
+ $data=New-Object byte[] $size
+ [Runtime.InteropServices.Marshal]::Copy($out,$data,0,$size)
+ Write-Output ([BitConverter]::ToString($data).Replace('-',''))
+ }finally{[Runtime.InteropServices.Marshal]::FreeHGlobal($out)}
+ }finally{[void][QPrint]::ClosePrinter($handle)}
+}
+}finally{[Runtime.InteropServices.Marshal]::FreeHGlobal($ptr)}
+"#;
+    let out = std::process::Command::new("powershell.exe").args(["-NoProfile","-NonInteractive","-Command",script])
+        .env("QUALITY_PRINTER",printer).env("QUALITY_DM",hex).env("QUALITY_KEY",key).env("QUALITY_VALUE",value)
+        .creation_flags(0x08000000).output().map_err(spool_error)?;
+    if !out.status.success() { return Err(spool_error(String::from_utf8_lossy(&out.stderr))); }
+    Ok(String::from_utf8_lossy(&out.stdout).trim().to_owned())
+}
+fn quality_gdi_options(printer: &str, previous: Option<&crate::DriverSettings>) -> Vec<crate::PrinterOption> {
+    let Ok(raw) = quality_gdi_call(printer, previous, "", "") else { return Vec::new(); };
+    let mut result = Vec::<crate::PrinterOption>::new();
+    for line in raw.lines() {
+        let parts: Vec<_> = line.splitn(4,'|').collect();
+        if parts.len()!=4 { continue; }
+        let label = match parts[0] { "source"=>"Origem do papel", "media"=>"Tipo de papel", "quality"=>"Qualidade", _=>continue };
+        let i = if let Some(i)=result.iter().position(|o|o.group==parts[0]) {i} else {
+            result.push(crate::PrinterOption{key:format!("gdi.{}",parts[0]),label:label.into(),group:parts[0].into(),choices:Vec::new(),default:parts[2].into()});
+            result.len()-1
+        };
+        result[i].choices.push((parts[1].into(),parts[3].into()));
+    }
+    for o in &mut result {
+        if !o.choices.iter().any(|(id,_)|id==&o.default) { o.choices.insert(0,(o.default.clone(),"Configuração atual do driver".into())); }
+    }
+    result
+}
+fn quality_gdi_apply(printer: &str, previous: Option<&crate::DriverSettings>, key: &str, value: &str) -> Result<crate::DriverSettings, Error> {
+    let raw=quality_gdi_call(printer,previous,key,value)?;
+    if raw.len()%2!=0 || !raw.is_ascii() { return Err(spool_error("Resposta inválida do driver")); }
+    let bytes=(0..raw.len()).step_by(2).map(|i|u8::from_str_radix(&raw[i..i+2],16)).collect::<Result<Vec<_>,_>>().map_err(spool_error)?;
+    let whole=crate::whole_dev_mode(bytes).ok_or_else(||spool_error("DEVMODE inválido"))?;
+    Ok(crate::DriverSettings::new(printer,rgb::DevMode::from_bytes(whole).map_err(spool_error)?))
+}
+
 '''
 p.write_text(s,encoding="utf-8")
 p=p.parent/"ui"/"dialog.rs"
