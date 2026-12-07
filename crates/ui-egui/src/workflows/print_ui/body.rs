@@ -159,7 +159,22 @@ fn handling_tabs(d: &PrintDraft) -> Param {
 /// The dialog's sections for this draft. `has_area` offers the selected area; `no_printers` says the spooler listed
 /// none.
 pub(super) fn build(d: &PrintDraft, sizes: &[(f64, f64)], units: Unit, has_area: bool, no_printers: bool) -> Vec<PrintSection> {
-    let mut sections = vec![pages_section(d, sizes.len(), units, has_area), sizing_section(d)];
+    let mut sections = Vec::new();
+    #[cfg(windows)]
+    if let Some(printer) = &d.printer {
+        let options = d.driver_options.as_ref().filter(|(p, _)| p == printer);
+        let mut rows = Vec::new();
+        for (group, label) in [("source", "Origem do papel"), ("media", "Tipo de papel"), ("quality", "Qualidade")] {
+            if let Some(o) = options.and_then(|(_, opts)| opts.iter().find(|o| o.group == group)) {
+                let choices = o.choices.iter().map(|(k,l)| (k.clone(),lbl(l))).collect();
+                rows.push(choice(&driver_key(&o.key), lbl(label), choices, &o.default));
+            } else {
+                rows.push(note(&format!("quick.{group}"), format!("{label}: {}", if d.driver_options_loading.is_some() { "Carregando..." } else { "Disponível em Propriedades" })));
+            }
+        }
+        sections.push(PrintSection::new(lbl("Configurações do driver"), rows).untitled());
+    }
+    sections.extend([pages_section(d, sizes.len(), units, has_area), sizing_section(d)]);
     if d.show_driver_options
         && let Some(section) = driver_section(d)
     {

@@ -125,7 +125,9 @@ impl PdfCraftApp {
         }
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(p) = printer {
-            self.read_papers_in_background(p);
+            self.read_papers_in_background(p.clone());
+            #[cfg(windows)]
+            { self.print_draft.driver_options = None; self.print_draft.driver_options_loading = Some(p.clone()); self.read_options_in_background(p); }
         }
 
         let mut state = State::default();
@@ -248,10 +250,35 @@ impl PdfCraftApp {
         if chosen.is_some() {
             d.printer_picked = true;
         }
+        #[cfg(windows)]
+        if d.printer == before {
+            if let Some(printer) = d.printer.clone() {
+                for key in edited.iter().filter_map(|k| k.strip_prefix("driver.")) {
+                    if let Some(value) = fields.text(&format!("driver.{key}")) {
+                        match spool::quality_quick_apply(&printer, d.driver_settings.as_ref().map(|s| &s.0), key, value) {
+                            Ok(settings) => {
+                                d.driver_settings = Some(super::draft::PrivateDriverSettings(settings));
+                                d.driver_error = None;
+                            }
+                            Err(e) => { d.driver_error = Some(e.to_string()); break; }
+                        }
+                    }
+                }
+                if edited.iter().any(|k| k.starts_with("driver.")) {
+                    d.driver_options = Some((printer.clone(), spool::quality_quick_options(&printer, d.driver_settings.as_ref().map(|s| &s.0))));
+                    d.driver_choices.clear();
+                }
+            }
+        }
         body::draft_from_fields(d, &fields, &edited);
+        #[cfg(windows)]
+        d.driver_choices.clear();
         let printer_changed = d.printer != before;
         if printer_changed {
             d.driver_settings = None;
+            d.driver_options = None;
+            d.driver_options_loading = None;
+            d.driver_choices.clear();
             d.show_driver_options = false;
             d.driver_error = None;
             // What this printer was last printed with (#2001).
@@ -261,7 +288,9 @@ impl PdfCraftApp {
         }
         #[cfg(not(target_arch = "wasm32"))]
         if printer_changed && let Some(p) = self.print_draft.printer.clone() {
-            self.read_papers_in_background(p);
+            self.read_papers_in_background(p.clone());
+            #[cfg(windows)]
+            { self.print_draft.driver_options_loading = Some(p.clone()); self.read_options_in_background(p); }
         }
 
         if let Some(action) = action {
@@ -436,6 +465,9 @@ impl PdfCraftApp {
                     Ok(Some(selection)) => {
                         let spool::QualityDriverSelection { settings, duplex, copies, collate } = selection;
                         d.driver_settings = Some(super::draft::PrivateDriverSettings(settings));
+                        d.driver_options = Some((p.clone(), spool::quality_quick_options(&p, d.driver_settings.as_ref().map(|s| &s.0))));
+                        d.driver_options_loading = None;
+                        d.driver_choices.clear();
                         if duplex.is_some() { d.duplex = duplex; }
                         if let Some(copies) = copies { d.copies = copies; }
                         if let Some(collate) = collate { d.collate = collate; }

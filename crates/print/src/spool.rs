@@ -143,7 +143,10 @@ pub fn printer_options_in(printer: &str, lang: &str) -> Vec<PrinterOption> {
     #[cfg(not(all(unix, not(target_arch = "wasm32"))))]
     {
         let _ = lang;
-        craft_print::printer_options(printer)
+        #[cfg(windows)]
+        { if missing_print_dll().is_some() { return Vec::new(); } let _guard = print_ticket_provider(); craft_print::quality_quick_options(printer, None) }
+        #[cfg(not(windows))]
+        { craft_print::printer_options(printer) }
     }
 }
 
@@ -910,4 +913,17 @@ pub(crate) fn localize(options: &mut [PrinterOption], ppd: &[u8], lang: &str) {
             }
         }
     }
+}
+
+#[cfg(windows)]
+pub fn quality_quick_apply(printer: &str, previous: Option<&DriverSettings>, key: &str, value: &str) -> Result<DriverSettings, crate::PrintError> {
+    if let Some(dll) = missing_print_dll() { return Err(unavailable(dll)); }
+    let _guard = print_ticket_provider();
+    craft_print::quality_quick_apply(printer, previous, key, value).map_err(|e| crate::PrintError::Spool(e.to_string()))
+}
+#[cfg(windows)]
+pub fn quality_quick_options(printer: &str, previous: Option<&DriverSettings>) -> Vec<PrinterOption> {
+    if missing_print_dll().is_some() { return Vec::new(); }
+    let _guard = print_ticket_provider();
+    craft_print::quality_quick_options(printer, previous)
 }
