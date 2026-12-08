@@ -41,6 +41,7 @@ pub(crate) fn shell(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
         // with them, Home beside the lights and the tabs reading from the right (production 4448ee940).
         .title_follows_lights(true)
         .title_bar(|ui, _, app: &mut PdfCraftApp| title_bar(app, ui))
+        .top(Slot::new("quality-session-controls").visible(window_ui), |ui, _, app: &mut PdfCraftApp| session_controls(app, ui))
         .top(Slot::new("quality-live-print-queue").visible(window_ui && cfg!(windows)), |ui, _, _app: &mut PdfCraftApp| {
             #[cfg(windows)]
             quality_print_queue(ui);
@@ -95,6 +96,17 @@ fn window_body(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
 /// Preferences buttons. The window's caption buttons are the bar's own.
 fn title_bar(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
     let ctx = ui.ctx().clone();
+    let out = TitleBar::new()
+        .show(ui, |ui, _| {
+            doc_tabs::strip(app, ui, Place::Main);
+        })
+        .output;
+    if out.close_requested {
+        app.request_quit(&ctx);
+    }
+}
+
+fn session_controls(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
     let (theme_icon, theme_label) = match app.theme_preference {
         ModeChoice::System => ("monitor", tl!("Use system setting")),
         ModeChoice::Light => ("sun", tl!("Light gray")),
@@ -102,8 +114,13 @@ fn title_bar(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
     };
     // The button names the choice it shows; a click steps to the next one.
     let theme_label = format!("{}: {theme_label}", tl!("Display theme"));
-    let out = TitleBar::new()
-        .trailing(|ui, _| {
+    ui.horizontal_wrapped(|ui| {
+            let home = app.active.is_none() && !app.combine_showing();
+            if IconButton::new(IconId::new(HOME_ICON)).label(tl!("Home")).selected(home).show(ui).clicked() {
+                app.active = None;
+                app.combine_tab.focused = false;
+            }
+            doc_tabs::controls(app, ui);
             IconButton::command(IconId::new("circle-help"), "help.shortcuts").show(ui);
             let theme_button = IconButton::command(IconId::new(theme_icon), ThemeChoice::NextMode.command()).label(theme_label.clone()).show(ui);
             let opener = theme_button.response().clone();
@@ -112,19 +129,7 @@ fn title_bar(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
                 MenuItem::command(appearance).label(tl!("Appearance settings…")).show(ui);
             });
             IconButton::command(IconId::new("settings"), "app.preferences").show(ui);
-        })
-        .show(ui, |ui, _| {
-            let home = app.active.is_none() && !app.combine_showing();
-            if IconButton::new(IconId::new(HOME_ICON)).label(tl!("Home")).selected(home).show(ui).clicked() {
-                app.active = None;
-                app.combine_tab.focused = false;
-            }
-            doc_tabs::strip(app, ui, Place::Main);
-        })
-        .output;
-    if out.close_requested {
-        app.request_quit(&ctx);
-    }
+    });
 }
 
 /// What the rail shows under the page box: the page count, or, when the current page's label is

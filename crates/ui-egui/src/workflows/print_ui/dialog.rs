@@ -110,8 +110,8 @@ impl PdfCraftApp {
             printer_picked: picked,
             units: self.units,
             printer: printer.clone(),
-            driver_settings: None,
-            quality_preset: String::new(),
+            driver_settings: if changed { None } else { keep.driver_settings.clone() },
+            quality_preset: if changed { String::new() } else { keep.quality_preset.clone() },
             driver_error: None,
             current_page: current,
             sheet: 0,
@@ -129,7 +129,13 @@ impl PdfCraftApp {
         if let Some(p) = printer {
             self.read_papers_in_background(p.clone());
             #[cfg(windows)]
-            { self.print_draft.driver_options = None; self.print_draft.driver_options_loading = Some(p.clone()); self.read_options_in_background(p); }
+            {
+                if self.print_draft.driver_settings.is_none() || self.print_draft.driver_options.as_ref().is_none_or(|(name, _)| name != &p) {
+                    self.print_draft.driver_options = None;
+                    self.print_draft.driver_options_loading = Some(p.clone());
+                    self.read_options_in_background(p);
+                }
+            }
         }
 
         let mut state = State::default();
