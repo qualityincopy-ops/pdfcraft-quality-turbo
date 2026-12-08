@@ -396,7 +396,7 @@ impl PdfCraftApp {
         let d = &mut self.print_draft;
         if d.driver_options_loading.as_deref() == Some(printer.as_str()) {
             d.driver_options_loading = None;
-            if d.driver_settings.as_ref().is_none_or(|s| s.0.printer() != printer.as_str()) {
+            if d.driver_settings.as_ref().is_none_or(|s| s.0.printer() != printer.as_str()) || d.driver_options.as_ref().is_none_or(|(name, opts)| name != &printer || opts.is_empty()) {
                 d.driver_options = Some((printer, options));
             }
         }

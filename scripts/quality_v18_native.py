@@ -44,8 +44,8 @@ fn quality_state(device: &PrinterDevice, previous: Option<&crate::DriverSettings
 }
 pub fn quality_quick_options(printer: &str, previous: Option<&crate::DriverSettings>) -> Vec<crate::PrinterOption> {
     let _guard = print_ticket_provider();
-    let Ok(devices) = PrinterDevice::all() else { return Vec::new(); };
-    let Some(device) = devices.into_iter().find(|d| d.name() == printer) else { return Vec::new(); };
+    let Ok(devices) = PrinterDevice::all() else { return quality_gdi_options(printer, previous); };
+    let Some(device) = devices.into_iter().find(|d| d.name() == printer) else { return quality_gdi_options(printer, previous); };
     let Ok((caps, doc)) = quality_state(&device, previous) else { return quality_gdi_options(printer, previous); };
     let mut result = Vec::<crate::PrinterOption>::new();
     for f in &caps.document.features {
@@ -123,6 +123,8 @@ public static class QPrint {
 }
 '@
 $p=$env:QUALITY_PRINTER
+$port=$null
+try { $port=(Get-Printer -Name $p -ErrorAction Stop).PortName } catch {}
 $bytes=New-Object byte[] ($env:QUALITY_DM.Length/2)
 for($i=0;$i -lt $bytes.Length;$i++){$bytes[$i]=[Convert]::ToByte($env:QUALITY_DM.Substring($i*2,2),16)}
 $ptr=[Runtime.InteropServices.Marshal]::AllocHGlobal($bytes.Length)
@@ -130,14 +132,14 @@ try {
 [Runtime.InteropServices.Marshal]::Copy($bytes,0,$ptr,$bytes.Length)
 if($env:QUALITY_KEY -eq '') {
  foreach($g in @(@('source',6,12,2,24,88),@('media',35,34,4,64,196))) {
-  $n=[QPrint]::DeviceCapabilities($p,$null,$g[1],[IntPtr]::Zero,$ptr)
-  $m=[QPrint]::DeviceCapabilities($p,$null,$g[2],[IntPtr]::Zero,$ptr)
+  $n=[QPrint]::DeviceCapabilities($p,$port,$g[1],[IntPtr]::Zero,$ptr)
+  $m=[QPrint]::DeviceCapabilities($p,$port,$g[2],[IntPtr]::Zero,$ptr)
   if($n -le 0 -or $n -gt 1024 -or $n -ne $m){continue}
   $ids=[Runtime.InteropServices.Marshal]::AllocHGlobal($n*$g[3])
   $names=[Runtime.InteropServices.Marshal]::AllocHGlobal($n*$g[4]*2)
   try {
-   if([QPrint]::DeviceCapabilities($p,$null,$g[1],$ids,$ptr) -ne $n){continue}
-   if([QPrint]::DeviceCapabilities($p,$null,$g[2],$names,$ptr) -ne $n){continue}
+   if([QPrint]::DeviceCapabilities($p,$port,$g[1],$ids,$ptr) -ne $n){continue}
+   if([QPrint]::DeviceCapabilities($p,$port,$g[2],$names,$ptr) -ne $n){continue}
    $current=if($g[0] -eq 'source'){[BitConverter]::ToUInt16($bytes,88)}elseif($bytes.Length -ge 200){[BitConverter]::ToUInt32($bytes,196)}else{0}
    for($j=0;$j -lt $n;$j++){
     $id=if($g[3] -eq 2){[Runtime.InteropServices.Marshal]::ReadInt16($ids,$j*2) -band 65535}else{[Runtime.InteropServices.Marshal]::ReadInt32($ids,$j*4)}

@@ -272,7 +272,7 @@ impl PdfCraftApp {
                                 d.driver_error = None;
                                 d.driver_options = Some((printer.clone(), spool::quality_quick_options(&printer, d.driver_settings.as_ref().map(|s| &s.0))));
                             }
-                            Err(e) => { d.driver_error = Some(e); d.quality_preset = "failed".into(); }
+                            Err(e) => { d.driver_error = Some(format!("Perfil não aplicado: {e}")); }
                         }
                     }
                 }
@@ -531,12 +531,12 @@ fn quality_apply_preset(d: &PrintDraft, printer: &str, preset: &str) -> Result<s
         let options = spool::quality_quick_options(printer, next.as_ref());
         let opt = options.iter().find(|o| o.group == group).ok_or_else(|| format!("Driver não oferece {group}; use Propriedades."))?;
         let wanted: &[&str] = match (group, preset) {
-            ("source", "comum") => &["gaveta de papel 1", "cassette 1", "tray 1", "paper cassette 1", "auto select", "seleção automática"],
-            ("media", "comum") => &["papel comum", "papel comum / bright white", "plain paper", "plain", "plain paper / bright white"],
-            ("quality", "comum") => &["normal", "standard", "padrão"],
-            ("source", _) => &["alimentador de papel traseiro", "rear paper feed", "rear feed", "rear paper feeder"],
-            ("media", "cartao") => &["cartão 1", "cartao 1", "card stock 1", "cardstock 1"],
-            ("media", _) => &["premium presentation paper"],
+            ("source", "comum") => &["gaveta de papel 1", "cassette 1", "tray 1", "paper cassette 1", "bandeja 1", "auto select", "seleção automática"],
+            ("media", "comum") => &["papel comum", "papel comum / bright white", "plain paper", "plain", "plain paper / bright white", "normal paper"],
+            ("quality", "comum") => &["normal", "standard", "padrão", "medium"],
+            ("source", _) => &["alimentador de papel traseiro", "alimentador traseiro", "rear paper feed", "rear feed", "rear paper feeder", "bandeja manual", "bypass tray", "manual feed", "manual tray"],
+            ("media", "cartao") => &["cartão 1", "cartao 1", "card stock 1", "cardstock 1", "thick 1", "grosso 1", "papel espesso 1", "cardstock"],
+            ("media", _) => &["premium presentation paper", "premium presentation", "papel de apresentação premium"],
             _ => &["alto", "alta", "high"],
         };
         let (value, _) = opt.choices.iter().find(|(key, label)| !key.is_empty() && wanted.iter().any(|w| label.trim().to_lowercase() == *w || label.to_lowercase().contains(w)))
