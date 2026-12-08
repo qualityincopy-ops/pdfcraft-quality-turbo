@@ -42,10 +42,6 @@ pub(crate) fn shell(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
         .title_follows_lights(true)
         .title_bar(|ui, _, app: &mut PdfCraftApp| title_bar(app, ui))
         .top(Slot::new("quality-session-controls").visible(window_ui), |ui, _, app: &mut PdfCraftApp| session_controls(app, ui))
-        .top(Slot::new("quality-live-print-queue").visible(window_ui && cfg!(windows)), |ui, _, _app: &mut PdfCraftApp| {
-            #[cfg(windows)]
-            quality_print_queue(ui);
-        })
         .top(Slot::new("quality-graphic-tools").visible(window_ui && cfg!(windows)), |ui, _, _app: &mut PdfCraftApp| quality_graphic_tools(ui))
         .top(Slot::new("modes").visible(modes_visible), |ui, _, app: &mut PdfCraftApp| mode_bar::show(app, ui))
         .start(
@@ -73,6 +69,16 @@ fn window_body(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
     let _ = veil.show_with_files(ui, |ui, files| {
         if let Some(files) = files {
             dropped = Some(files.files.clone());
+        }
+        #[cfg(windows)]
+        if !app.hidden_interface().window_ui {
+            egui::TopBottomPanel::bottom("quality-fixed-print-monitor")
+                .resizable(true)
+                .default_height(190.0)
+                .min_height(110.0)
+                .show_inside(ui, |ui| {
+                    quality_print_queue(ui);
+                });
         }
         side_panels::dock(app, ui);
     });
@@ -247,35 +253,41 @@ fn quality_print_queue(ui: &mut egui::Ui) {
         Ok(q) => (q.data.clone(), q.error.clone(), q.busy),
         Err(_) => return,
     };
-    let dark = ui.visuals().dark_mode;
-    let bg = if dark { egui::Color32::WHITE } else { egui::Color32::from_rgb(20, 23, 27) };
-    let fg = if dark { egui::Color32::BLACK } else { egui::Color32::WHITE };
-    egui::Frame::new().fill(bg).inner_margin(egui::Margin::same(5)).show(ui, |ui| {
-        ui.set_min_width(ui.available_width());
-        ui.visuals_mut().override_text_color = Some(fg);
-        ui.strong(format!("Fila de impressão ({})", rows.len()));
-        if !error.is_empty() { ui.label(format!("Falha ao consultar fila: {error}")); }
-        if busy { ui.label("Consultando fila do Windows…"); }
-        if rows.is_empty() && error.is_empty() && !busy { ui.label("Nenhum trabalho na fila."); }
-        egui::ScrollArea::both().max_height(100.0).show(ui, |ui| {
-            egui::Grid::new("quality-print-jobs-grid").striped(false).show(ui, |ui| {
-                for heading in ["Impressora", "Documento", "Status", "Proprietário", "Páginas", "Tamanho", "Enviado"] { ui.strong(heading); }
-                ui.end_row();
-                for row in &rows {
-                    let val = |key: &str| row.get(key).filter(|v| !v.is_null()).map(|v| v.as_str().map(str::to_owned).unwrap_or_else(|| v.to_string())).unwrap_or_else(|| "—".into());
-                    let name = val("Name");
-                    ui.label(name.rsplit_once(',').map_or(name.as_str(), |(p, _)| p));
-                    ui.label(val("Document"));
-                    let status = val("JobStatus");
-                    ui.label(if status == "—" { val("Status") } else { status });
-                    ui.label(val("Owner"));
-                    ui.label(format!("{}/{}", val("PagesPrinted"), val("TotalPages")));
-                    let size = row.get("Size").and_then(|v| v.as_u64()).map(|n| format!("{:.2} MB", n as f64 / 1_048_576.0)).unwrap_or_else(|| "—".into());
-                    ui.label(size);
-                    ui.label(val("Submitted"));
-                    ui.end_row();
-                }
+    ui.horizontal(|ui| {
+        ui.heading(format!("Monitor de impressão ({})", rows.len()));
+        if busy { ui.spinner(); }
+        if !error.is_empty() { ui.label(egui::RichText::new("Falha na consulta — dados anteriores").color(ui.visuals().error_fg_color)).on_hover_text(&error); }
+    });
+    ui.separator();
+    let height = ui.available_height().max(24.0);
+    egui::ScrollArea::vertical().id_salt("quality-fixed-jobs").max_height(height).auto_shrink([false, false]).show(ui, |ui| {
+        if rows.is_empty() && error.is_empty() { ui.label(if busy { "Consultando fila do Windows…" } else { "Nenhuma impressão ativa." }); }
+        for row in &rows {
+            let val = |key: &str| row.get(key).filter(|v| !v.is_null()).map(|v| v.as_str().map(str::to_owned).unwrap_or_else(|| v.to_string())).unwrap_or_else(|| "—".into());
+            let name = val("Name");
+            let printer = name.rsplit_once(',').map_or(name.as_str(), |(p, _)| p);
+            let status = val("JobStatus");
+            let status = if status == "—" { val("Status") } else { status };
+            let lower = status.to_lowercase();
+            let color = if lower.contains("error") || lower.contains("offline") || lower.contains("erro") {
+                ui.visuals().error_fg_color
+            } else if lower.contains("printing") || lower.contains("imprim") {
+                egui::Color32::from_rgb(35, 160, 90)
+            } else { ui.visuals().text_color() };
+            ui.horizontal_wrapped(|ui| {
+                ui.strong(printer);
+                ui.label(egui::RichText::new(&status).color(color));
+                ui.label(val("Document"));
             });
-        });
+            let printed = row.get("PagesPrinted").and_then(|v| v.as_u64());
+            let total = row.get("TotalPages").and_then(|v| v.as_u64()).filter(|n| *n > 0);
+            if let (Some(done), Some(total)) = (printed, total) {
+                let progress = (done as f32 / total as f32).clamp(0.0, 1.0);
+                ui.add(egui::ProgressBar::new(progress).text(format!("{done}/{total} páginas informadas pelo Windows")));
+            } else {
+                ui.label("Progresso de páginas não informado pelo driver.");
+            }
+            ui.separator();
+        }
     });
 }
