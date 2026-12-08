@@ -72,11 +72,11 @@ fn window_body(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
         }
         #[cfg(windows)]
         if !app.hidden_interface().window_ui {
-            egui::TopBottomPanel::bottom("quality-fixed-print-monitor")
+            egui::Panel::bottom("quality-fixed-print-monitor")
                 .resizable(true)
-                .default_height(190.0)
-                .min_height(110.0)
-                .show_inside(ui, |ui| {
+                .default_size(190.0)
+                .min_size(110.0)
+                .show(ui, |ui| {
                     quality_print_queue(ui);
                 });
         }
