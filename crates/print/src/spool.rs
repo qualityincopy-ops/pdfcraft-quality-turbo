@@ -927,3 +927,25 @@ pub fn quality_quick_options(printer: &str, previous: Option<&DriverSettings>) -
     let _guard = print_ticket_provider();
     craft_print::quality_quick_options(printer, previous)
 }
+
+#[cfg(windows)]
+pub fn quality_profile_bytes(settings: &DriverSettings) -> Vec<u8> {
+    settings.dev_mode().as_bytes().to_vec()
+}
+
+/// Restore the entire native DEVMODE, including the manufacturer's private fields.
+/// Reject malformed or incompatible blobs rather than silently using the queue defaults.
+#[cfg(windows)]
+pub fn quality_profile_restore(printer: &str, bytes: Vec<u8>) -> Result<DriverSettings, crate::PrintError> {
+    if let Some(dll) = missing_print_dll() { return Err(unavailable(dll)); }
+    let _guard = print_ticket_provider();
+    let dm = rgb::DevMode::from_bytes(bytes).map_err(|e| crate::PrintError::Spool(e.to_string()))?;
+    let current = rgb::default_settings(printer).map_err(|e| crate::PrintError::Spool(e.to_string()))?;
+    // Device name, DEVMODE specification/driver versions, public and private sizes.
+    // A driver replacement may invalidate its private data even for the same queue.
+    if dm.as_bytes().get(..72) != current.as_bytes().get(..72) {
+        return Err(crate::PrintError::Spool("Perfil incompatível com a versão atual do driver".into()));
+    }
+    rgb::page(printer, Some(&dm)).map_err(|e| crate::PrintError::Spool(e.to_string()))?;
+    Ok(DriverSettings::new(printer, dm))
+}
