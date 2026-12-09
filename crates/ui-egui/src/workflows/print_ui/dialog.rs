@@ -265,7 +265,8 @@ impl PdfCraftApp {
                     let preset = fields.text("quality_preset").unwrap_or("none");
                     if preset == "none" { d.quality_preset.clear(); d.driver_error = None; }
                     else {
-                        match quality_apply_preset(d, &printer, preset) {
+                        let parent = winsafe::HWND::GetActiveWindow().map(|h| h.ptr() as isize);
+                        match quality_saved_profile(d, &printer, preset, parent) {
                             Ok(settings) => {
                                 d.driver_settings = Some(super::draft::PrivateDriverSettings(settings));
                                 d.quality_preset = preset.to_owned();
@@ -524,24 +525,26 @@ impl PdfCraftApp {
 type PageSize = (f64, f64);
 
 #[cfg(windows)]
-fn quality_apply_preset(d: &PrintDraft, printer: &str, preset: &str) -> Result<spool::DriverSettings, String> {
-    if !matches!(preset, "cartao" | "foto" | "adesivo" | "comum") { return Err("Predefinição desconhecida".into()); }
-    let mut next = d.driver_settings.as_ref().map(|s| s.0.clone());
-    for group in ["source", "media", "quality"] {
-        let options = spool::quality_quick_options(printer, next.as_ref());
-        let opt = options.iter().find(|o| o.group == group).ok_or_else(|| format!("Driver não oferece {group}; use Propriedades."))?;
-        let wanted: &[&str] = match (group, preset) {
-            ("source", "comum") => &["gaveta de papel 1", "cassette 1", "tray 1", "paper cassette 1", "bandeja 1", "auto select", "seleção automática"],
-            ("media", "comum") => &["papel comum", "papel comum / bright white", "plain paper", "plain", "plain paper / bright white", "normal paper"],
-            ("quality", "comum") => &["normal", "standard", "padrão", "medium"],
-            ("source", _) => &["alimentador de papel traseiro", "alimentador traseiro", "rear paper feed", "rear feed", "rear paper feeder", "bandeja manual", "bypass tray", "manual feed", "manual tray"],
-            ("media", "cartao") => &["cartão 1", "cartao 1", "card stock 1", "cardstock 1", "thick 1", "grosso 1", "papel espesso 1", "cardstock"],
-            ("media", _) => &["premium presentation paper", "premium presentation", "papel de apresentação premium"],
-            _ => &["alto", "alta", "high"],
-        };
-        let (value, _) = opt.choices.iter().find(|(key, label)| !key.is_empty() && wanted.iter().any(|w| label.trim().to_lowercase() == *w || label.to_lowercase().contains(w)))
-            .ok_or_else(|| format!("Predefinição indisponível: {}. Use Propriedades.", opt.label))?;
-        next = Some(spool::quality_quick_apply(printer, next.as_ref(), &opt.key, value).map_err(|e| e.to_string())?);
+fn quality_saved_profile(d: &PrintDraft, printer: &str, preset: &str, parent: Option<isize>) -> Result<spool::DriverSettings, String> {
+    if !matches!(preset, "cartao" | "foto" | "adesivo" | "comum") { return Err("Perfil desconhecido".into()); }
+    // Encode the complete queue name, not just the model: different queues may have different drivers.
+    let queue = printer.as_bytes().iter().map(|b| format!("{b:02x}")).collect::<Vec<_>>().join("");
+    let base = std::env::var_os("LOCALAPPDATA").ok_or("LOCALAPPDATA indisponível")?;
+    let dir = std::path::PathBuf::from(base).join("PdfCraftQuality").join("PrintProfiles");
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let path = dir.join(format!("{queue}-{preset}.bin"));
+    match std::fs::read(&path) {
+        Ok(bytes) => {
+            return spool::quality_profile_restore(printer, bytes).map_err(|e| format!("Perfil salvo incompatível: {e}. Exclua o perfil em {} para configurar novamente.", path.display()));
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e.to_string()),
     }
-    next.ok_or_else(|| "Nenhuma configuração aplicada".into())
+    // First use: let the manufacturer's own dialog construct all public and private fields.
+    let selected = spool::quality_turbo_driver_dialog(printer, parent, d.duplex, d.copies, d.collate, d.driver_settings.as_ref().map(|s| &s.0))
+        .map_err(|e| e.to_string())?.ok_or("Configuração cancelada; perfil não salvo.")?;
+    let bytes = spool::quality_profile_bytes(&selected.settings);
+    let settings = spool::quality_profile_restore(printer, bytes.clone()).map_err(|e| e.to_string())?;
+    std::fs::write(&path, bytes).map_err(|e| e.to_string())?;
+    Ok(settings)
 }

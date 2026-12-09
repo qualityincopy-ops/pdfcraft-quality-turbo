@@ -7,12 +7,30 @@ p=paths[0]
 s=p.read_text(encoding="utf-8")
 s += r'''
 #[cfg(windows)]
-pub use windows::{quality_quick_options, quality_quick_apply};
+pub use windows::{quality_quick_options, quality_quick_apply, quality_profile_bytes, quality_profile_restore};
 '''
 p.write_text(s,encoding="utf-8")
 p=p.with_name("windows.rs")
 s=p.read_text(encoding="utf-8")
 s += r'''
+
+pub fn quality_profile_bytes(settings: &crate::DriverSettings) -> Vec<u8> {
+    settings.dev_mode().as_bytes().to_vec()
+}
+
+pub fn quality_profile_restore(printer: &str, bytes: Vec<u8>) -> Result<crate::DriverSettings, Error> {
+    if bytes.len() > 1048576 { return Err(spool_error("Perfil muito grande")); }
+    let whole = crate::whole_dev_mode(bytes).ok_or_else(|| spool_error("Perfil DEVMODE inválido"))?;
+    let dm = rgb::DevMode::from_bytes(whole).map_err(spool_error)?;
+    let current = rgb::default_settings(printer).map_err(spool_error)?;
+    let saved = dm.as_bytes();
+    let now = current.as_bytes();
+    // Reject a changed driver version/structure before handing private bytes to the driver.
+    if saved.len() < 76 || now.len() < 76 || saved[64..72] != now[64..72] {
+        return Err(spool_error("Versão ou estrutura do driver mudou"));
+    }
+    Ok(crate::DriverSettings::new(printer, dm))
+}
 
 fn quality_id(name: &OwnedName) -> String {
     format!("{}|{}", name.namespace_ref().unwrap_or(""), name.local_name)
