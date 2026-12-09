@@ -9,7 +9,7 @@ use craft::ui::contract::{Bind, Outcome as _, Props as _, Show as _, ShowContain
 use craft::ui::menu::{Menu, MenuItem};
 use craft::ui::popover::DropVeil;
 use craft::ui::runtime::env::WindowKey;
-use craft::ui::shell::{AppShell, Slot, TitleBar};
+use craft::ui::shell::{AppShell, Slot, SlotSize, TitleBar};
 
 use crate::panes::Place;
 use crate::{PdfCraftApp, side_panels};
@@ -51,6 +51,10 @@ pub(crate) fn shell(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
         .end(Slot::new("view-rail").visible(fallback_rail && app.rail_side == craft::behavior::DockSide::End), |ui, _, app: &mut PdfCraftApp| {
             view_rail::show(app, ui)
         })
+        .bottom(Slot::new("quality-fixed-print-monitor").size(SlotSize::Content).visible(window_ui && cfg!(windows)), |ui, _, _app: &mut PdfCraftApp| {
+            #[cfg(windows)]
+            quality_print_queue(ui);
+        })
         .body(|ui, _, app: &mut PdfCraftApp| window_body(app, ui))
         .show(ui, app);
     // PLAN: assumed `set_screen_mode(&mut self, ScreenMode)` (pdf-shell-w8)
@@ -69,18 +73,6 @@ fn window_body(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
     let _ = veil.show_with_files(ui, |ui, files| {
         if let Some(files) = files {
             dropped = Some(files.files.clone());
-        }
-        #[cfg(windows)]
-        if !app.hidden_interface().window_ui {
-            // Reserve a compact, independent area without swallowing the PDF viewport.
-            let monitor_height = (ui.available_height() * 0.23).clamp(110.0, 190.0);
-            egui::Panel::bottom("quality-fixed-print-monitor")
-                .resizable(true)
-                .default_size(monitor_height)
-                .min_size(110.0)
-                .show(ui, |ui| {
-                    quality_print_queue(ui);
-                });
         }
         side_panels::dock(app, ui);
     });
@@ -261,7 +253,8 @@ fn quality_print_queue(ui: &mut egui::Ui) {
         if !error.is_empty() { ui.label(egui::RichText::new("Falha na consulta — dados anteriores").color(ui.visuals().error_fg_color)).on_hover_text(&error); }
     });
     ui.separator();
-    let height = ui.available_height().max(24.0);
+    // Content-sized shell slots must claim a bounded extent, never the entire body.
+    let height = 120.0_f32.min((ui.available_height() - 8.0).max(24.0));
     egui::ScrollArea::vertical().id_salt("quality-fixed-jobs").max_height(height).auto_shrink([false, false]).show(ui, |ui| {
         if rows.is_empty() && error.is_empty() { ui.label(if busy { "Consultando fila do Windows…" } else { "Nenhuma impressão ativa." }); }
         for row in &rows {
