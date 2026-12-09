@@ -72,9 +72,11 @@ fn window_body(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
         }
         #[cfg(windows)]
         if !app.hidden_interface().window_ui {
+            // Reserve a compact, independent area without swallowing the PDF viewport.
+            let monitor_height = (ui.available_height() * 0.23).clamp(110.0, 190.0);
             egui::Panel::bottom("quality-fixed-print-monitor")
                 .resizable(true)
-                .default_size(190.0)
+                .default_size(monitor_height)
                 .min_size(110.0)
                 .show(ui, |ui| {
                     quality_print_queue(ui);

@@ -303,7 +303,10 @@ mod tests {
     fn a_page_edit_makes_its_picture_a_new_revision_and_leaves_the_others() {
         let jobs = Arc::new(ManualJobs::new());
         let queue = jobs.clone();
-        let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(move |cc| {
+        // The fixed Windows print monitor reserves vertical space. Keep the original
+        // document viewport available so the edited page is visible to the lazy renderer.
+        let height = if cfg!(windows) { 1150.0 } else { 900.0 };
+        let mut h = Harness::builder().with_size(egui::vec2(1400.0, height)).build_eframe(move |cc| {
             crate::PdfCraftApp::install_runtime(&cc.egui_ctx);
             {
                 let host = Host::builder(AppInfo { id: "pdfcraft", name: "PdfCraft", version: "0" }).jobs(queue.clone()).build();
