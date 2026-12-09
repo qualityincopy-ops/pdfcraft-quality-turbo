@@ -297,6 +297,21 @@ mod tests {
         panic!("the pictures never settled");
     }
 
+    #[test]
+    fn quality_page_revisions_invalidate_only_changed_page() {
+        let mut revisions = PageRevisions::default();
+        let initial = (0..3).map(|p| revisions.of(p)).collect::<Vec<_>>();
+        revisions.bump(1);
+        assert_eq!(revisions.of(0), initial[0]);
+        assert_ne!(revisions.of(1), initial[1]);
+        assert_eq!(revisions.of(2), initial[2]);
+        let edited = revisions.of(1);
+        revisions.bump_all();
+        assert_ne!(revisions.of(0), initial[0]);
+        assert_ne!(revisions.of(1), edited);
+        assert_ne!(revisions.of(2), initial[2]);
+    }
+
     /// A page edit must queue a render for that page only and a document change one for every page: a wrong bump
     /// leaves a stale picture on screen with no error.
     #[test]
@@ -324,9 +339,27 @@ mod tests {
                 app
             }
         });
+        // Exercise the lazy renderer with all three pages actually in the viewport.
+        // Fit-width can enlarge a small PDF until only page zero is visible, regardless
+        // of the harness height. Use a fixed 50% zoom in continuous single-page mode.
+        {
+            let v = &mut h.state_mut().views[0];
+            v.view.fit = crate::canvas::Fit::None;
+            v.view.zoom = 0.5;
+            v.view.continuous = true;
+            v.go_to_page(0);
+        }
         settle(&mut h, &jobs);
+        for page in 0..3 {
+            assert!(h.state().views[0].session.placed.iter().any(|p| p.page == page),
+                "test setup must show page {page} before checking lazy rendering");
+        }
+        let before = (0..3).map(|p| h.state().views[0].revisions.of(p)).collect::<Vec<_>>();
         // One frame queues what the change outdates; the jobs wait for the test to run them.
         h.state_mut().views[0].page_changed(1);
+        assert_eq!(h.state().views[0].revisions.of(0), before[0]);
+        assert_ne!(h.state().views[0].revisions.of(1), before[1]);
+        assert_eq!(h.state().views[0].revisions.of(2), before[2]);
         h.run_steps(1);
         let edited = jobs.waiting();
         settle(&mut h, &jobs);
