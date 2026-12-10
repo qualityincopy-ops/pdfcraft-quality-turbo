@@ -245,6 +245,30 @@ impl PdfCraftApp {
         let Some((sizes, labels)) = self.page_geometry(id) else { return };
 
         // The dialog's settings and edited rows into the draft.
+        #[cfg(windows)]
+        if let Some(pending) = quality_pending(ctx) {
+            let result = pending.receiver.lock().ok().and_then(|rx| match rx.try_recv() {
+                Ok(value) => Some(value),
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => Some(Err("Tarefa do driver interrompida".into())),
+                Err(std::sync::mpsc::TryRecvError::Empty) => None,
+            });
+            if let Some(result) = result {
+                ctx.data_mut(|data| data.remove::<QualityPending>(egui::Id::new("quality-profile-pending")));
+                let d = &mut self.print_draft;
+                if d.printer.as_deref() == Some(pending.printer.as_str()) {
+                    match result {
+                        Ok(settings) => {
+                            d.driver_settings = Some(super::draft::PrivateDriverSettings(settings));
+                            d.quality_preset = pending.preset;
+                            d.driver_error = None;
+                        }
+                        Err(e) => d.driver_error = Some(format!("Perfil não aplicado: {e}")),
+                    }
+                }
+            } else {
+                ctx.request_repaint_after(std::time::Duration::from_millis(100));
+            }
+        }
         let d = &mut self.print_draft;
         let before = d.printer.clone();
         d.copies = settings.copies;
@@ -265,14 +289,22 @@ impl PdfCraftApp {
                     let preset = fields.text("quality_preset").unwrap_or("none");
                     if preset == "none" { d.quality_preset.clear(); d.driver_error = None; }
                     else {
-                        match if d.driver_options_loading.is_some() { Err("Aguarde a identificação da impressora".to_owned()) } else { quality_automatic_profile(d, &printer, preset) } {
-                            Ok(settings) => {
-                                d.driver_settings = Some(super::draft::PrivateDriverSettings(settings));
-                                d.quality_preset = preset.to_owned();
-                                d.driver_error = None;
-                                d.driver_options = Some((printer.clone(), spool::quality_quick_options(&printer, d.driver_settings.as_ref().map(|s| &s.0))));
-                            }
-                            Err(e) => { d.driver_error = Some(format!("Perfil não aplicado: {e}")); }
+                        if quality_pending(ctx).is_some() {
+                            d.driver_error = Some("Aguarde a configuração anterior.".into());
+                        } else {
+                            let printer = printer.clone();
+                            let preset = preset.to_owned();
+                            let previous = d.driver_settings.as_ref().map(|s| s.0.clone());
+                            let (tx, rx) = std::sync::mpsc::channel();
+                            let wake = ctx.clone();
+                            let job = QualityPending { printer: printer.clone(), preset: preset.clone(), receiver: std::sync::Arc::new(std::sync::Mutex::new(rx)) };
+                            ctx.data_mut(|data| data.insert_temp(egui::Id::new("quality-profile-pending"), job));
+                            d.driver_error = Some("Aplicando configurações da impressora…".into());
+                            std::thread::spawn(move || {
+                                let result = quality_native_automation(&printer, &preset, previous.as_ref());
+                                let _ = tx.send(result);
+                                wake.request_repaint();
+                            });
                         }
                     }
                 }
@@ -322,6 +354,8 @@ impl PdfCraftApp {
             self.print_action(&action, &sizes);
         }
         if settings_clicked {
+            #[cfg(windows)]
+            if quality_pending(ctx).is_some() { return; }
             self.toggle_driver_options();
         }
         let d = &mut self.print_draft;
@@ -360,6 +394,8 @@ impl PdfCraftApp {
         let (sheet, pager) = sheet::build(input, &thumbs, &pages, ctx);
         // Print waits while the page range or another setting names no job.
         let settings_valid = settings_result.is_ok() && self.print_draft.driver_error.is_none();
+        #[cfg(windows)]
+        let settings_valid = settings_valid && quality_pending(ctx).is_none();
         let d = &self.print_draft;
         let new_fields = body::fields_from_draft(d);
         let mut sections = body::build(d, &sizes, self.units, d.area.is_some(), no_printers);
@@ -386,6 +422,7 @@ impl PdfCraftApp {
         dialog.set_settings_valid(settings_valid);
 
         if ok.is_some() {
+            if !settings_valid { self.answer_print(Err(Label::from("Configuração de impressão pendente ou inválida"))); return; }
             match self.print_now(ctx) {
                 Ok(PrintStart::Sent) => self.answer_print(Ok(())),
                 // The Save as PDF continuation answers the held OK.
@@ -524,9 +561,9 @@ impl PdfCraftApp {
 type PageSize = (f64, f64);
 
 #[cfg(windows)]
-fn quality_automatic_profile(d: &PrintDraft, printer: &str, preset: &str) -> Result<spool::DriverSettings, String> {
+fn quality_automatic_profile(previous: Option<&spool::DriverSettings>, printer: &str, preset: &str) -> Result<spool::DriverSettings, String> {
     if !matches!(preset, "cartao" | "foto" | "adesivo" | "comum") { return Err("Perfil desconhecido".into()); }
-    let mut next = d.driver_settings.as_ref().filter(|s| s.0.printer() == printer).map(|s| s.0.clone());
+    let mut next = previous.filter(|s| s.printer() == printer).cloned();
     let mut applied = Vec::new();
     // Media first: some drivers reset tray and quality when the media changes.
     for group in ["media", "source", "quality"] {
@@ -554,4 +591,24 @@ fn quality_automatic_profile(d: &PrintDraft, printer: &str, preset: &str) -> Res
         }
     }
     next.ok_or_else(|| "Nenhuma configuração aplicada".into())
+}
+
+#[cfg(windows)]
+#[derive(Clone)]
+struct QualityPending {
+    printer: String,
+    preset: String,
+    receiver: std::sync::Arc<std::sync::Mutex<std::sync::mpsc::Receiver<Result<spool::DriverSettings, String>>>>,
+}
+#[cfg(windows)]
+fn quality_pending(ctx: &egui::Context) -> Option<QualityPending> {
+    ctx.data_mut(|data| data.get_temp::<QualityPending>(egui::Id::new("quality-profile-pending")))
+}
+#[cfg(windows)]
+fn quality_native_automation(printer: &str, preset: &str, previous: Option<&spool::DriverSettings>) -> Result<spool::DriverSettings, String> {
+    let lower = printer.to_lowercase();
+    if lower.contains("epson") || lower.contains("wf-c") {
+        return spool::quality_epson_ui_profile(printer, preset, previous).map_err(|e| e.to_string());
+    }
+    quality_automatic_profile(previous, printer, preset)
 }

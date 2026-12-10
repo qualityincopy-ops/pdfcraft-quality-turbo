@@ -949,3 +949,35 @@ pub fn quality_profile_restore(printer: &str, bytes: Vec<u8>) -> Result<DriverSe
     rgb::page(printer, Some(&dm)).map_err(|e| crate::PrintError::Spool(e.to_string()))?;
     Ok(DriverSettings::new(printer, dm))
 }
+
+#[cfg(windows)]
+pub fn quality_epson_ui_profile(printer: &str, preset: &str, previous: Option<&DriverSettings>) -> Result<DriverSettings, crate::PrintError> {
+    use std::os::windows::process::CommandExt;
+    use std::io::Read;
+    use std::process::Stdio;
+    use std::time::{Duration, Instant};
+    let input = previous.filter(|s| s.printer() == printer).map(quality_profile_bytes).unwrap_or_default();
+    let hex = input.iter().map(|b| format!("{b:02x}")).collect::<Vec<_>>().join("");
+    let mut child = std::process::Command::new("powershell.exe")
+        .args(["-NoProfile", "-NonInteractive", "-Command", include_str!("quality_epson_ui.ps1")])
+        .env("QUALITY_PRINTER", printer).env("QUALITY_PRESET", preset).env("QUALITY_DM", hex)
+        .stdout(Stdio::piped()).stderr(Stdio::piped()).creation_flags(0x08000000)
+        .spawn().map_err(|e| crate::PrintError::Spool(e.to_string()))?;
+    let mut out = child.stdout.take().expect("piped stdout");
+    let mut err = child.stderr.take().expect("piped stderr");
+    let output = std::thread::spawn(move || { let mut b = Vec::new(); out.read_to_end(&mut b).map(|_| b) });
+    let errors = std::thread::spawn(move || { let mut b = Vec::new(); err.read_to_end(&mut b).map(|_| b) });
+    let deadline = Instant::now() + Duration::from_secs(25);
+    let status = loop {
+        if let Some(status) = child.try_wait().map_err(|e| crate::PrintError::Spool(e.to_string()))? { break status; }
+        if Instant::now() >= deadline { let _ = child.kill(); let _ = child.wait(); return Err(crate::PrintError::Spool("Tempo limite do driver Epson".into())); }
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    let raw = output.join().map_err(|_| crate::PrintError::Spool("Falha na leitura".into()))?.map_err(|e| crate::PrintError::Spool(e.to_string()))?;
+    let diagnostic = errors.join().map_err(|_| crate::PrintError::Spool("Falha na leitura".into()))?.map_err(|e| crate::PrintError::Spool(e.to_string()))?;
+    if !status.success() { return Err(crate::PrintError::Spool(String::from_utf8_lossy(&diagnostic).into_owned())); }
+    let raw = String::from_utf8_lossy(&raw); let raw = raw.trim();
+    if raw.len() % 2 != 0 || !raw.is_ascii() { return Err(crate::PrintError::Spool("Resposta inválida do driver".into())); }
+    let bytes = (0..raw.len()).step_by(2).map(|i| u8::from_str_radix(&raw[i..i+2],16)).collect::<Result<Vec<_>,_>>().map_err(|e| crate::PrintError::Spool(e.to_string()))?;
+    quality_profile_restore(printer, bytes)
+}
