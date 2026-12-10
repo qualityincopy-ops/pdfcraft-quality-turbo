@@ -169,7 +169,7 @@ pub(super) fn build(d: &PrintDraft, sizes: &[(f64, f64)], units: Unit, has_area:
                 let choices = o.choices.iter().map(|(k,l)| (k.clone(),lbl(l))).collect();
                 rows.push(choice(&driver_key(&o.key), lbl(label), choices, &o.default));
             } else {
-                rows.push(note(&format!("quick.{group}"), format!("{label}: {}", if d.driver_options_loading.is_some() { "Carregando..." } else { "Disponível em Propriedades" })));
+                rows.push(note(&format!("quick.{group}"), format!("{label}: {}", if d.driver_options_loading.is_some() { "Carregando..." } else { "Não identificado pelo driver" })));
             }
         }
         rows.push(radio("quality_preset", lbl("Papel rápido"), vec![("none".into(), lbl("Manual")), ("comum".into(), lbl("Papel comum")), ("cartao".into(), lbl("Papel cartão")), ("foto".into(), lbl("Papel foto")), ("adesivo".into(), lbl("Papel adesivo"))], if d.quality_preset.is_empty() { "none" } else { &d.quality_preset }));

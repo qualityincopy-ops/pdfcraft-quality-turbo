@@ -61,9 +61,12 @@ fn quality_state(device: &PrinterDevice, previous: Option<&crate::DriverSettings
     Ok((caps, doc))
 }
 pub fn quality_quick_options(printer: &str, previous: Option<&crate::DriverSettings>) -> Vec<crate::PrinterOption> {
+    // Query the selected queue directly before enumerating PrintTicket devices.
+    let native = quality_gdi_options(printer, previous);
+    if ["source", "media", "quality"].iter().all(|g| native.iter().any(|o| o.group.as_str() == *g)) { return native; }
     let _guard = print_ticket_provider();
-    let Ok(devices) = PrinterDevice::all() else { return quality_gdi_options(printer, previous); };
-    let Some(device) = devices.into_iter().find(|d| d.name() == printer) else { return quality_gdi_options(printer, previous); };
+    let Ok(devices) = PrinterDevice::all() else { return native; };
+    let Some(device) = devices.into_iter().find(|d| d.name() == printer) else { return native; };
     let Ok((caps, doc)) = quality_state(&device, previous) else { return quality_gdi_options(printer, previous); };
     let mut result = Vec::<crate::PrinterOption>::new();
     for f in &caps.document.features {
@@ -87,7 +90,7 @@ pub fn quality_quick_options(printer: &str, previous: Option<&crate::DriverSetti
         });
         result.push(crate::PrinterOption { key, label: label.into(), group: group.into(), choices, default });
     }
-    for fallback in quality_gdi_options(printer, previous) {
+    for fallback in native {
         if !result.iter().any(|o| o.group == fallback.group) { result.push(fallback); }
     }
     result
@@ -143,6 +146,7 @@ public static class QPrint {
 $p=$env:QUALITY_PRINTER
 $port=$null
 try { $port=(Get-Printer -Name $p -ErrorAction Stop).PortName } catch {}
+if([string]::IsNullOrEmpty($port)){try {$port=(Get-CimInstance Win32_Printer | Where-Object {$_.Name -eq $p} | Select-Object -First 1).PortName}catch{}}
 $bytes=New-Object byte[] ($env:QUALITY_DM.Length/2)
 for($i=0;$i -lt $bytes.Length;$i++){$bytes[$i]=[Convert]::ToByte($env:QUALITY_DM.Substring($i*2,2),16)}
 $ptr=[Runtime.InteropServices.Marshal]::AllocHGlobal($bytes.Length)
@@ -201,11 +205,30 @@ if([string]::IsNullOrEmpty($env:QUALITY_KEY)) {
 }
 }finally{[Runtime.InteropServices.Marshal]::FreeHGlobal($ptr)}
 "#;
-    let out = std::process::Command::new("powershell.exe").args(["-NoProfile","-NonInteractive","-Command",script])
+    use std::io::Read;
+    use std::process::Stdio;
+    use std::time::{Duration, Instant};
+    let mut child = std::process::Command::new("powershell.exe").args(["-NoProfile","-NonInteractive","-Command",script])
         .env("QUALITY_PRINTER",printer).env("QUALITY_DM",hex).env("QUALITY_KEY",key).env("QUALITY_VALUE",value)
-        .creation_flags(0x08000000).output().map_err(spool_error)?;
-    if !out.status.success() { return Err(spool_error(String::from_utf8_lossy(&out.stderr))); }
-    Ok(String::from_utf8_lossy(&out.stdout).trim().to_owned())
+        .stdout(Stdio::piped()).stderr(Stdio::piped())
+        .creation_flags(0x08000000).spawn().map_err(spool_error)?;
+    let mut stdout = child.stdout.take().ok_or_else(|| spool_error("stdout indisponível"))?;
+    let mut stderr = child.stderr.take().ok_or_else(|| spool_error("stderr indisponível"))?;
+    let output = std::thread::spawn(move || { let mut b = Vec::new(); stdout.read_to_end(&mut b).map(|_| b) });
+    let errors = std::thread::spawn(move || { let mut b = Vec::new(); stderr.read_to_end(&mut b).map(|_| b) });
+    let deadline = Instant::now() + Duration::from_secs(12);
+    let status = loop {
+        if let Some(status) = child.try_wait().map_err(spool_error)? { break status; }
+        if Instant::now() >= deadline {
+            let _ = child.kill(); let _ = child.wait();
+            return Err(spool_error("Tempo limite na consulta ao driver"));
+        }
+        std::thread::sleep(Duration::from_millis(40));
+    };
+    let out = output.join().map_err(|_| spool_error("Falha na leitura do driver"))?.map_err(spool_error)?;
+    let err = errors.join().map_err(|_| spool_error("Falha na leitura do driver"))?.map_err(spool_error)?;
+    if !status.success() { return Err(spool_error(String::from_utf8_lossy(&err))); }
+    Ok(String::from_utf8_lossy(&out).trim().to_owned())
 }
 fn quality_gdi_options(printer: &str, previous: Option<&crate::DriverSettings>) -> Vec<crate::PrinterOption> {
     let Ok(raw) = quality_gdi_call(printer, previous, "", "") else { return Vec::new(); };

@@ -265,7 +265,7 @@ impl PdfCraftApp {
                     let preset = fields.text("quality_preset").unwrap_or("none");
                     if preset == "none" { d.quality_preset.clear(); d.driver_error = None; }
                     else {
-                        match quality_automatic_profile(d, &printer, preset) {
+                        match if d.driver_options_loading.is_some() { Err("Aguarde a identificação da impressora".to_owned()) } else { quality_automatic_profile(d, &printer, preset) } {
                             Ok(settings) => {
                                 d.driver_settings = Some(super::draft::PrivateDriverSettings(settings));
                                 d.quality_preset = preset.to_owned();
