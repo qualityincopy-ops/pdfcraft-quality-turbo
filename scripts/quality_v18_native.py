@@ -148,7 +148,7 @@ for($i=0;$i -lt $bytes.Length;$i++){$bytes[$i]=[Convert]::ToByte($env:QUALITY_DM
 $ptr=[Runtime.InteropServices.Marshal]::AllocHGlobal($bytes.Length)
 try {
 [Runtime.InteropServices.Marshal]::Copy($bytes,0,$ptr,$bytes.Length)
-if($env:QUALITY_KEY -eq '') {
+if([string]::IsNullOrEmpty($env:QUALITY_KEY)) {
  foreach($g in @(@('source',6,12,2,24,88),@('media',35,34,4,64,196))) {
   $n=[QPrint]::DeviceCapabilities($p,$port,$g[1],[IntPtr]::Zero,$ptr)
   $m=[QPrint]::DeviceCapabilities($p,$port,$g[2],[IntPtr]::Zero,$ptr)
