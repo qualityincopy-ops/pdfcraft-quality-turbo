@@ -634,7 +634,14 @@ impl PdfCraftApp {
         let Some(doc) = self.session.get(id) else { return Err(tl!("There is no document to print.").to_string()) };
         let labels: Vec<String> = doc.info.pages.iter().map(|p| p.label.clone()).collect();
         // `settings` words its errors for the person already.
-        let settings = self.print_draft.settings(doc.info.pages.len(), &labels)?;
+        let mut settings = self.print_draft.settings(doc.info.pages.len(), &labels)?;
+        // Windows physical queues: compose with the application's raster engine rather
+        // than forwarding vector PDF drawing commands to the Windows renderer.
+        // Save as PDF retains its original vector output.
+        if cfg!(windows) && self.print_draft.printer.is_some() && settings.raster.is_none() {
+            settings.raster = Some(print::Raster { dpi: 300.0, grayscale: self.print_draft.grayscale, colour: None });
+            log::info!("Quality Turbo: automatic Windows raster compatibility at 300 DPI");
+        }
         let name = doc.name.clone();
         let turbo_started = web_time::Instant::now();
         let bytes = self.session.print_pdf(id, &settings).map_err(|e| e.to_string())?;
@@ -649,6 +656,9 @@ impl PdfCraftApp {
             }
             Some(printer) => {
                 let mut job = self.print_draft.job(&name);
+                if cfg!(windows) && settings.raster.is_some() {
+                    job.grayscale = print::driver_needs_grayscale(self.print_draft.grayscale, settings.raster.as_ref());
+                }
                 // CUPS is told which way the sheets run (#2713), unless a driver choice already
                 // says; Windows' print ticket already is.
                 let sizes: Vec<(f64, f64)> = doc.info.pages.iter().map(|p| (f64::from(p.width), f64::from(p.height))).collect();
