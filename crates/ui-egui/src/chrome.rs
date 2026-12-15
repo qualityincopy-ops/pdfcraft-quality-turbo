@@ -9,7 +9,7 @@ use craft::ui::contract::{Bind, Outcome as _, Props as _, Show as _, ShowContain
 use craft::ui::menu::{Menu, MenuItem};
 use craft::ui::popover::DropVeil;
 use craft::ui::runtime::env::WindowKey;
-use craft::ui::shell::{AppShell, Slot, SlotSize, TitleBar};
+use craft::ui::shell::{AppShell, Slot, TitleBar};
 
 use crate::panes::Place;
 use crate::{PdfCraftApp, side_panels};
@@ -50,10 +50,6 @@ pub(crate) fn shell(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
         )
         .end(Slot::new("view-rail").visible(fallback_rail && app.rail_side == craft::behavior::DockSide::End), |ui, _, app: &mut PdfCraftApp| {
             view_rail::show(app, ui)
-        })
-        .bottom(Slot::new("quality-fixed-print-monitor").size(SlotSize::Content).visible(window_ui && cfg!(windows)), |ui, _, _app: &mut PdfCraftApp| {
-            #[cfg(windows)]
-            quality_print_queue(ui);
         })
         .body(|ui, _, app: &mut PdfCraftApp| window_body(app, ui))
         .show(ui, app);
@@ -197,150 +193,3 @@ fn launch_quality_tool(_executable: &str) -> Result<(), String> {
     Err("Ferramentas gráficas disponíveis no Windows.".into())
 }
 
-#[cfg(windows)]
-fn quality_print_queue(ui: &mut egui::Ui) {
-    use std::sync::{Arc, Mutex};
-    use std::time::{Duration, Instant};
-    #[derive(Default)]
-    struct Queue {
-        last: Option<Instant>,
-        busy: bool,
-        printers: Vec<serde_json::Value>,
-        jobs: Vec<serde_json::Value>,
-        error: String,
-    }
-    let id = egui::Id::new("quality-v33-printer-monitor");
-    let cache = ui.ctx().data_mut(|d| {
-        if let Some(c) = d.get_temp::<Arc<Mutex<Queue>>>(id) { c }
-        else {
-            let c = Arc::new(Mutex::new(Queue::default()));
-            d.insert_temp(id, c.clone());
-            c
-        }
-    });
-    let start = if let Ok(mut q) = cache.lock() {
-        let due = q.last.is_none_or(|t| t.elapsed() >= Duration::from_secs(2));
-        if due && !q.busy { q.busy = true; true } else { false }
-    } else { false };
-    if start {
-        let cache = cache.clone();
-        let ctx = ui.ctx().clone();
-        std::thread::spawn(move || {
-            use std::os::windows::process::CommandExt;
-            use std::io::Read;
-            use std::process::Stdio;
-            let script = r#"$ErrorActionPreference='Stop'; [Console]::OutputEncoding=[System.Text.Encoding]::UTF8; $p=@(Get-CimInstance Win32_Printer | Select-Object Name,DriverName,WorkOffline,PrinterStatus,ExtendedPrinterStatus,DetectedErrorState); $j=@(Get-CimInstance Win32_PrintJob | Select-Object Name,Document,JobStatus,Status,PagesPrinted,TotalPages); ConvertTo-Json -InputObject @{printers=$p;jobs=$j} -Depth 4 -Compress"#;
-            let result = (|| -> Result<serde_json::Value, String> {
-                let mut child = std::process::Command::new("powershell.exe")
-                    .args(["-NoProfile", "-NonInteractive", "-Command", script])
-                    .stdout(Stdio::piped()).stderr(Stdio::piped())
-                    .creation_flags(0x08000000).spawn().map_err(|e| e.to_string())?;
-                let mut stdout = child.stdout.take().ok_or("stdout indisponível")?;
-                let mut stderr = child.stderr.take().ok_or("stderr indisponível")?;
-                let out = std::thread::spawn(move || { let mut b=Vec::new(); stdout.read_to_end(&mut b).map(|_| b) });
-                let err = std::thread::spawn(move || { let mut b=Vec::new(); stderr.read_to_end(&mut b).map(|_| b) });
-                let deadline = Instant::now()+Duration::from_secs(10);
-                let status = loop {
-                    if let Some(status)=child.try_wait().map_err(|e| e.to_string())? { break status; }
-                    if Instant::now()>=deadline { let _=child.kill(); let _=child.wait(); return Err("Tempo limite da consulta ao Windows".into()); }
-                    std::thread::sleep(Duration::from_millis(50));
-                };
-                let out=out.join().map_err(|_|"Falha na leitura")?.map_err(|e|e.to_string())?;
-                let err=err.join().map_err(|_|"Falha na leitura")?.map_err(|e|e.to_string())?;
-                if !status.success() { return Err(String::from_utf8_lossy(&err).into_owned()); }
-                serde_json::from_slice(&out).map_err(|e|e.to_string())
-            })();
-            if let Ok(mut q) = cache.lock() {
-                q.busy = false;
-                q.last = Some(Instant::now());
-                match result {
-                    Ok(data) => {
-                        if let (Some(p),Some(j))=(data.get("printers").and_then(|v|v.as_array()),data.get("jobs").and_then(|v|v.as_array())) {
-                            q.printers=p.clone(); q.jobs=j.clone(); q.error.clear();
-                        } else { q.error="Resposta incompleta do Windows".into(); }
-                    }
-                    Err(e) => q.error=e,
-                }
-            }
-            ctx.request_repaint();
-        });
-    }
-    ui.ctx().request_repaint_after(Duration::from_secs(1));
-    let (mut printers, jobs, error, busy) = match cache.lock() {
-        Ok(q) => (q.printers.clone(), q.jobs.clone(), q.error.clone(), q.busy),
-        Err(_) => return,
-    };
-    printers.sort_by_key(|p|p.get("Name").and_then(|v|v.as_str()).unwrap_or("").to_lowercase());
-    let groups: Vec<_> = printers.iter().map(|p| {
-        let name=p.get("Name").and_then(|v|v.as_str()).unwrap_or("Impressora");
-        let matched: Vec<_>=jobs.iter().filter(|j|j.get("Name").and_then(|v|v.as_str()).and_then(|n|n.rsplit_once(',')).is_some_and(|(n,_)|n.trim().eq_ignore_ascii_case(name))).collect();
-        let status=quality_monitor_status(p,&matched,!error.is_empty());
-        (name,matched,status)
-    }).collect();
-    let free=groups.iter().filter(|g|g.2=="Livre").count();
-    let occupied=groups.iter().filter(|g|matches!(g.2,"Imprimindo"|"Ocupada")).count();
-    ui.horizontal_wrapped(|ui| {
-        ui.heading(format!("Impressoras ({})",groups.len()));
-        ui.label(format!("{free} livres | {occupied} ocupadas | {} outras",groups.len()-free-occupied));
-        if busy { ui.spinner(); }
-        if !error.is_empty() { ui.label(egui::RichText::new("Consulta falhou — estado não confirmado").color(ui.visuals().error_fg_color)).on_hover_text(&error); }
-    });
-    ui.separator();
-    // Bounded shell slot: keep the PDF viewport separate.
-    let height=120.0_f32.min((ui.available_height()-8.0).max(24.0));
-    egui::ScrollArea::vertical().id_salt("quality-fixed-jobs").max_height(height).auto_shrink([false,false]).show(ui,|ui|{
-        if groups.is_empty() { ui.label(if busy {"Identificando impressoras do Windows…"} else {"Nenhuma impressora identificada."}); }
-        for (name,matched,status) in &groups {
-            let color=match *status {
-                "Livre"=>if ui.visuals().dark_mode {egui::Color32::from_rgb(85,215,125)} else {egui::Color32::from_rgb(0,115,45)},
-                "Imprimindo"|"Ocupada"=>if ui.visuals().dark_mode {egui::Color32::from_rgb(255,195,80)} else {egui::Color32::from_rgb(155,90,0)},
-                "Offline"|"Erro"|"Pausada"=>ui.visuals().error_fg_color,
-                _=>ui.visuals().text_color(),
-            };
-            ui.horizontal_wrapped(|ui|{
-                ui.strong(*name);
-                ui.label(egui::RichText::new(*status).strong().color(color));
-                if !matched.is_empty(){ui.label(format!("{} trabalho(s)",matched.len()));}
-            });
-            for job in matched {
-                let doc=job.get("Document").and_then(|v|v.as_str()).unwrap_or("Documento");
-                ui.label(doc);
-                if let (Some(done),Some(total))=(job.get("PagesPrinted").and_then(|v|v.as_u64()),job.get("TotalPages").and_then(|v|v.as_u64()).filter(|n|*n>0)){
-                    ui.add(egui::ProgressBar::new((done as f32/total as f32).clamp(0.0,1.0)).text(format!("{done}/{total} páginas")));
-                }
-            }
-            ui.separator();
-        }
-    });
-}
-
-#[cfg(windows)]
-fn quality_monitor_status(p:&serde_json::Value,jobs:&[&serde_json::Value],stale:bool)->&'static str{
-    if stale{return "Desconhecido";}
-    let status=p.get("PrinterStatus").and_then(|v|v.as_u64()).unwrap_or(0);
-    let extended=p.get("ExtendedPrinterStatus").and_then(|v|v.as_u64()).unwrap_or(0);
-    let detected=p.get("DetectedErrorState").and_then(|v|v.as_u64()).unwrap_or(0);
-    if p.get("WorkOffline").and_then(|v|v.as_bool())==Some(true)||status==7||extended==7||detected==9{return "Offline";}
-    if extended==8{return "Pausada";}
-    if matches!(detected,4|6|7|8|10|11|12|13)||matches!(extended,9|11){return "Erro";}
-    for j in jobs{
-        let s=j.get("JobStatus").and_then(|v|v.as_str()).unwrap_or("").to_lowercase();
-        if s.contains("error")||s.contains("offline")||s.contains("erro"){return "Erro";}
-        if s.contains("paused")||s.contains("paus"){return "Pausada";}
-    }
-    if status==4||extended==4||jobs.iter().any(|j|j.get("JobStatus").and_then(|v|v.as_str()).is_some_and(|s|s.to_lowercase().contains("printing"))){return "Imprimindo";}
-    if !jobs.is_empty()||matches!(status,5|6)||matches!(extended,5|6|10|16){return "Ocupada";}
-    if status==3||extended==3{return "Livre";}
-    "Desconhecido"
-}
-
-#[cfg(all(windows,test))]
-#[test]
-fn quality_monitor_keeps_idle_printers_and_distinguishes_busy_offline(){
-    let idle=serde_json::json!({"PrinterStatus":3,"WorkOffline":false});
-    let job=serde_json::json!({"JobStatus":"Printing"});
-    assert_eq!(quality_monitor_status(&idle,&[],false),"Livre");
-    assert_eq!(quality_monitor_status(&idle,&[&job],false),"Imprimindo");
-    assert_eq!(quality_monitor_status(&serde_json::json!({"WorkOffline":true}),&[],false),"Offline");
-    assert_eq!(quality_monitor_status(&idle,&[],true),"Desconhecido");
-}

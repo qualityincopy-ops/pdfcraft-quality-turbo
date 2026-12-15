@@ -454,6 +454,11 @@ pub fn submit(pdf: &[u8], job: &Job) -> Result<String, crate::PrintError> {
 /// [`submit`], told `(sent, sheets)` as each sheet reaches the spooler (Windows; CUPS takes the
 /// whole PDF at once and reports nothing).
 pub fn submit_with_progress(pdf: &[u8], job: &Job, progress: &mut dyn FnMut(usize, usize)) -> Result<String, crate::PrintError> {
+    submit_prepared_with_progress(pdf, job, false, progress)
+}
+
+/// Image-only composition has no font programs to rename.
+pub fn submit_prepared_with_progress(pdf: &[u8], job: &Job, rasterized: bool, progress: &mut dyn FnMut(usize, usize)) -> Result<String, crate::PrintError> {
     if let Some(dll) = missing_print_dll() {
         return Err(unavailable(dll));
     }
@@ -463,7 +468,7 @@ pub fn submit_with_progress(pdf: &[u8], job: &Job, progress: &mut dyn FnMut(usiz
     let resolved = windows_duplex::job(job);
     #[cfg(windows)]
     let job = resolved.as_ref();
-    let pdf = spooled_pdf(pdf, crate::font_names::RENAME_FOR_SPOOLER);
+    let pdf = spooled_pdf(pdf, crate::font_names::RENAME_FOR_SPOOLER && !rasterized);
     craft_print::submit_with_progress(&pdf, &spooled(job), progress).map_err(|e| crate::PrintError::Spool(e.to_string()))
 }
 

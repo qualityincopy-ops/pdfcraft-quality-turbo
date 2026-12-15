@@ -106,10 +106,23 @@ struct PreparedPrint {
 impl PreparedPrintCache {
     const MAX_BYTES: usize = 256 << 20;
 
-    fn prepare(&mut self, bytes: Vec<u8>, job: &mut spool::Job, flatten: bool) -> Arc<Vec<u8>> {
-        self.prepare_with(bytes, job, flatten, pdfcraft_engine::spooler::spooler_copy)
+    fn lookup(&self, bytes: &[u8], job: &mut spool::Job, flatten: bool) -> Option<Arc<Vec<u8>>> {
+        let driver_gray = std::env::var("PDFCRAFT_TURBO_DRIVER_GRAY").ok().as_deref() == Some("1");
+        let entry = self.0.as_ref()?;
+        if entry.grayscale == job.grayscale && entry.driver_gray == driver_gray && entry.flatten == flatten && entry.input.as_slice() == bytes {
+            job.grey_pages = entry.grey_pages;
+            Some(entry.output.clone())
+        } else { None }
     }
 
+    fn store(&mut self, input: Vec<u8>, output: Arc<Vec<u8>>, job: &spool::Job, flatten: bool) {
+        if input.len().saturating_add(output.len()) <= Self::MAX_BYTES {
+            let driver_gray = std::env::var("PDFCRAFT_TURBO_DRIVER_GRAY").ok().as_deref() == Some("1");
+            self.0 = Some(PreparedPrint { input, output, grayscale: job.grayscale, driver_gray, flatten, grey_pages: job.grey_pages });
+        }
+    }
+
+    #[cfg(test)]
     fn prepare_with(&mut self, bytes: Vec<u8>, job: &mut spool::Job, flatten: bool,
         prepare: impl FnOnce(Vec<u8>, &mut spool::Job, bool) -> Vec<u8>) -> Arc<Vec<u8>> {
         let driver_gray = std::env::var("PDFCRAFT_TURBO_DRIVER_GRAY").ok().as_deref() == Some("1");
@@ -634,14 +647,7 @@ impl PdfCraftApp {
         let Some(doc) = self.session.get(id) else { return Err(tl!("There is no document to print.").to_string()) };
         let labels: Vec<String> = doc.info.pages.iter().map(|p| p.label.clone()).collect();
         // `settings` words its errors for the person already.
-        let mut settings = self.print_draft.settings(doc.info.pages.len(), &labels)?;
-        // Windows physical queues: compose with the application's raster engine rather
-        // than forwarding vector PDF drawing commands to the Windows renderer.
-        // Save as PDF retains its original vector output.
-        if cfg!(windows) && self.print_draft.printer.is_some() && settings.raster.is_none() {
-            settings.raster = Some(print::Raster { dpi: 300.0, grayscale: self.print_draft.grayscale, colour: None });
-            log::info!("Quality Turbo: automatic Windows raster compatibility at 300 DPI");
-        }
+        let settings = self.print_draft.settings(doc.info.pages.len(), &labels)?;
         let name = doc.name.clone();
         let turbo_started = web_time::Instant::now();
         let bytes = self.session.print_pdf(id, &settings).map_err(|e| e.to_string())?;
@@ -665,7 +671,7 @@ impl PdfCraftApp {
                 if let Ok(sheets) = print::layout(&sizes, &settings) {
                     print::add_cups_orientation(&mut job.options, &sheets);
                 }
-                self.send_to_printer(printer, bytes, job)
+                self.send_to_printer(printer, bytes, job, settings.raster.is_some())
             }
             None => self.save_print_pdf(&name, bytes),
         }?;
@@ -681,7 +687,7 @@ impl PdfCraftApp {
     /// the progress card counts the sheets as they reach the spooler, and the spooler's answer
     /// arrives as a notice.
     #[cfg(not(target_arch = "wasm32"))]
-    fn send_to_printer(&mut self, printer: String, bytes: Vec<u8>, mut job: spool::Job) -> Result<PrintStart, String> {
+    fn send_to_printer(&mut self, printer: String, bytes: Vec<u8>, mut job: spool::Job, rasterized: bool) -> Result<PrintStart, String> {
         let ticket = self.print_tasks.next_ticket;
         self.print_tasks.next_ticket = ticket.wrapping_add(1);
         let count = Arc::new(super::job_count::JobCount::default());
@@ -696,19 +702,35 @@ impl PdfCraftApp {
                 // A GDI (v3) driver gets transparent sheets flattened (#6155, #5838, #5940); XPS (v4)
                 // drivers print them as they are.
                 let started = std::time::Instant::now();
-                let flatten = job.printer.as_deref().is_some_and(spool::gdi_driver);
+                let flatten = !rasterized && job.printer.as_deref().is_some_and(spool::gdi_driver);
                 log::info!("Quality Turbo: driver classification={}ms, copies={}, duplex={:?}, collate={}", started.elapsed().as_millis(), job.copies, job.duplex, job.collate);
                 let prepare_started = std::time::Instant::now();
-                let bytes = if cfg!(windows) {
-                    prepared_cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner).prepare(bytes, &mut job, flatten)
+                let bytes = if cfg!(windows) && rasterized {
+                    // Already rendered once. Only lossless image tiling required by Windows remains.
+                    let source = Arc::new(bytes);
+                    Arc::new(pdfcraft_engine::spooler::tiled(source.clone()).unwrap_or_else(|| Arc::try_unwrap(source).unwrap_or_else(|b| (*b).clone())))
+                } else if cfg!(windows) {
+                    // Never hold the shared cache mutex during expensive document preparation.
+                    let hit = {
+                        let cache = prepared_cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                        cache.lookup(&bytes, &mut job, flatten)
+                    };
+                    if let Some(hit) = hit { hit } else {
+                        let input = (bytes.len() <= PreparedPrintCache::MAX_BYTES / 2).then(|| bytes.clone());
+                        let output = Arc::new(pdfcraft_engine::spooler::spooler_copy(bytes, &mut job, flatten));
+                        if let Some(input) = input {
+                            prepared_cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner).store(input, output.clone(), &job, flatten);
+                        }
+                        output
+                    }
                 } else {
-                    Arc::new(pdfcraft_engine::spooler::spooler_copy(bytes, &mut job, flatten))
+                    Arc::new(bytes)
                 };
                 log::info!("Quality Turbo: spool preparation={}ms, bytes={}", prepare_started.elapsed().as_millis(), bytes.len());
                 let send_started = std::time::Instant::now();
                 let result = match &spooler {
                     Some(submit) => submit(&bytes, &job),
-                    None => spool::submit_with_progress(&bytes, &job, &mut |sent, sheets| {
+                    None => spool::submit_prepared_with_progress(&bytes, &job, rasterized, &mut |sent, sheets| {
                         progress.set(sent, sheets);
                         wake.wake();
                     })
@@ -726,7 +748,7 @@ impl PdfCraftApp {
 
     /// A browser has no spooler: `submit` answers at once.
     #[cfg(target_arch = "wasm32")]
-    fn send_to_printer(&mut self, printer: String, bytes: Vec<u8>, job: spool::Job) -> Result<PrintStart, String> {
+    fn send_to_printer(&mut self, printer: String, bytes: Vec<u8>, job: spool::Job, _rasterized: bool) -> Result<PrintStart, String> {
         let msg = spool::submit(&bytes, &job).map_err(|e| e.to_string())?;
         self.report_print_job(&printer, Ok(msg));
         Ok(PrintStart::Sent)
