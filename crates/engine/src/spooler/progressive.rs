@@ -114,7 +114,6 @@ pub fn submit(
         return spool::submit_with_progress(&bytes, job, progress).map_err(|e| e.to_string());
     }
     let workers = crate::quality_turbo::workers(indices.len(), (768usize << 20).saturating_add(bytes.len()));
-    log::info!("Quality Turbo: progressive sheets={count}, transparent={}, workers={workers}", indices.len());
     stream(bytes.clone(), count, &indices, workers, FLATTEN_DPI, |next| {
         spool::submit_progressive(&bytes, job, progress, next).map_err(|e| io::Error::other(e.to_string()))
     }).map_err(|e| format!("{e} Confira a fila antes de reenviar."))

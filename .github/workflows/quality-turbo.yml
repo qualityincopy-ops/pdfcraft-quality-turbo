@@ -34,7 +34,7 @@ jobs:
       - name: Prepare click-only copies field
         shell: pwsh
         run: |
-          cargo fetch --locked
+          cargo fetch --locked --target x86_64-pc-windows-msvc
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python scripts/quality_v16_copies.py
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
