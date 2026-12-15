@@ -614,6 +614,7 @@ impl PdfCraftApp {
     /// PDF without a preset path answers [`PrintStart::Picking`] once the save picker is showing;
     /// the file is written when the user has chosen where, and that write answers the held OK.
     pub fn print_now(&mut self, ctx: &egui::Context) -> Result<PrintStart, String> {
+        let turbo_started = web_time::Instant::now();
         if let Some(error) = &self.print_draft.driver_error { return Err(error.clone()); }
         let active = self.active_ids().map(|(_, id)| id);
         if self.dialogs.get::<HostedPrint>().is_some() && self.print_document != active {
@@ -649,7 +650,6 @@ impl PdfCraftApp {
         // `settings` words its errors for the person already.
         let settings = self.print_draft.settings(doc.info.pages.len(), &labels)?;
         let name = doc.name.clone();
-        let turbo_started = web_time::Instant::now();
         let bytes = self.session.print_pdf(id, &settings).map_err(|e| e.to_string())?;
         log::info!("Quality Turbo: compose={}ms, bytes={}", turbo_started.elapsed().as_millis(), bytes.len());
         let to_printer = self.print_draft.printer.is_some();
@@ -671,7 +671,7 @@ impl PdfCraftApp {
                 if let Ok(sheets) = print::layout(&sizes, &settings) {
                     print::add_cups_orientation(&mut job.options, &sheets);
                 }
-                self.send_to_printer(printer, bytes, job, settings.raster.is_some())
+                self.send_to_printer(printer, bytes, job, settings.raster.is_some(), turbo_started)
             }
             None => self.save_print_pdf(&name, bytes),
         }?;
@@ -687,7 +687,7 @@ impl PdfCraftApp {
     /// the progress card counts the sheets as they reach the spooler, and the spooler's answer
     /// arrives as a notice.
     #[cfg(not(target_arch = "wasm32"))]
-    fn send_to_printer(&mut self, printer: String, bytes: Vec<u8>, mut job: spool::Job, rasterized: bool) -> Result<PrintStart, String> {
+    fn send_to_printer(&mut self, printer: String, bytes: Vec<u8>, mut job: spool::Job, rasterized: bool, queued_at: web_time::Instant) -> Result<PrintStart, String> {
         let ticket = self.print_tasks.next_ticket;
         self.print_tasks.next_ticket = ticket.wrapping_add(1);
         let count = Arc::new(super::job_count::JobCount::default());
@@ -704,6 +704,11 @@ impl PdfCraftApp {
                 let started = std::time::Instant::now();
                 let flatten = !rasterized && job.printer.as_deref().is_some_and(spool::gdi_driver);
                 log::info!("Quality Turbo: driver classification={}ms, copies={}, duplex={:?}, collate={}", started.elapsed().as_millis(), job.copies, job.duplex, job.collate);
+                // Preserve the existing whole-job route for copy expansion, image/ICC jobs,
+                // custom spoolers and scaling changes. Stream only imposed single-copy sheets.
+                let progressive = cfg!(windows) && flatten && job.copies == 1 && job.scaling == spool::Scaling::Exact
+                    && spooler.is_none() && std::env::var("PDFCRAFT_TURBO_STREAM").as_deref() != Ok("0");
+                let flatten = flatten && !progressive;
                 let prepare_started = std::time::Instant::now();
                 let bytes = if cfg!(windows) && rasterized {
                     // Already rendered once. Only lossless image tiling required by Windows remains.
@@ -728,16 +733,29 @@ impl PdfCraftApp {
                 };
                 log::info!("Quality Turbo: spool preparation={}ms, bytes={}", prepare_started.elapsed().as_millis(), bytes.len());
                 let send_started = std::time::Instant::now();
+                let mut first_page = None;
+                let mut report = |sent: usize, sheets: usize| {
+                    if sent > 0 && first_page.is_none() {
+                        first_page = Some(queued_at.elapsed().as_secs_f64());
+                    }
+                    if sent <= 1 || sent == sheets {
+                        log::info!("Quality Turbo: accepted={sent}/{sheets}, elapsed={}ms", queued_at.elapsed().as_millis());
+                    }
+                    progress.set(sent, sheets);
+                    wake.wake();
+                };
                 let result = match &spooler {
                     Some(submit) => submit(&bytes, &job),
-                    None => spool::submit_prepared_with_progress(&bytes, &job, rasterized, &mut |sent, sheets| {
-                        progress.set(sent, sheets);
-                        wake.wake();
-                    })
-                    .map_err(|e| e.to_string()),
+                    #[cfg(windows)]
+                    None if progressive => pdfcraft_engine::spooler::submit_progressive(bytes, &job, &mut report),
+                    None => spool::submit_prepared_with_progress(&bytes, &job, rasterized, &mut report).map_err(|e| e.to_string()),
                 };
-                log::info!("Quality Turbo: spool submission={}ms", send_started.elapsed().as_millis());
-                result
+                log::info!("Quality Turbo: spool submission={}ms, total={}ms, ok={}", send_started.elapsed().as_millis(),
+                    queued_at.elapsed().as_millis(), result.is_ok());
+                result.map(|msg| match first_page {
+                    Some(first) => format!("{msg} · V36 · 1ª página aceita em {first:.1} s · envio em {:.1} s", queued_at.elapsed().as_secs_f64()),
+                    None => msg,
+                })
             })
             .unwrap_or_else(|_| Err("the print job stopped unexpectedly".into()))
         });
@@ -748,7 +766,7 @@ impl PdfCraftApp {
 
     /// A browser has no spooler: `submit` answers at once.
     #[cfg(target_arch = "wasm32")]
-    fn send_to_printer(&mut self, printer: String, bytes: Vec<u8>, job: spool::Job, _rasterized: bool) -> Result<PrintStart, String> {
+    fn send_to_printer(&mut self, printer: String, bytes: Vec<u8>, job: spool::Job, _rasterized: bool, _queued_at: web_time::Instant) -> Result<PrintStart, String> {
         let msg = spool::submit(&bytes, &job).map_err(|e| e.to_string())?;
         self.report_print_job(&printer, Ok(msg));
         Ok(PrintStart::Sent)

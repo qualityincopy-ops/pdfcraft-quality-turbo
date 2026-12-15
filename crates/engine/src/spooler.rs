@@ -7,6 +7,11 @@ use pdfcraft_render::{PRINT_TAG, PageRenderer, RenderConfig, RenderRequest, Tile
 
 use crate::guard;
 
+#[cfg(any(windows, test))]
+mod progressive;
+#[cfg(windows)]
+pub use progressive::submit as submit_progressive;
+
 /// The resolution [`spooler_copy`] flattens a sheet at, unless the sheet is too large for it
 /// ([`MAX_FLATTENED_PIXELS`], [`MAX_FLATTENED_SIDE`]).
 pub const FLATTEN_DPI: f64 = 300.0;
@@ -237,18 +242,39 @@ fn sheet_picture(
     let (width, height) = (pdfcraft_render::device_pixels(w as f32, scale), pdfcraft_render::device_pixels(h as f32, scale));
     let s = f64::from(scale);
     let mut content = format!("q {} cm\n", matrix(page.view_matrix(doc)));
+    // Render an ordinary sheet once. Windows still gets images no larger than
+    // FLATTEN_TILE, cut from those same pixels. Oversize sheets keep bounded tiles.
+    let whole = if width <= 4096 && height <= 4096 && width.max(height) > FLATTEN_TILE {
+        let r = renderer.render(RenderRequest {
+            page: index, scale, tile: Some(Tile { x: 0, y: 0, w: width, h: height }), tag: PRINT_TAG, ..Default::default()
+        });
+        (r.error.is_none() && r.width == width && r.height == height && r.rgba.len() == width as usize * height as usize * 4)
+            .then_some(r.rgba)
+    } else {
+        None
+    };
     let mut tiles = Vec::new();
     let mut used = 0usize;
     for y in (0..height).step_by(FLATTEN_TILE as usize) {
         for x in (0..width).step_by(FLATTEN_TILE as usize) {
             let (tw, th) = (FLATTEN_TILE.min(width - x), FLATTEN_TILE.min(height - y));
-            let r =
-                renderer.render(RenderRequest { page: index, scale, tile: Some(Tile { x, y, w: tw, h: th }), tag: PRINT_TAG, ..Default::default() });
             let pixels = (tw as usize) * (th as usize);
-            if r.error.is_some() || r.width != tw || r.height != th || r.rgba.len() != pixels * 4 {
-                return None;
-            }
-            let mut rgba = r.rgba.to_vec();
+            let mut rgba = if let Some(full) = &whole {
+                let mut buf = Vec::with_capacity(pixels * 4);
+                for row in y..y + th {
+                    let offset = (row as usize * width as usize + x as usize) * 4;
+                    buf.extend_from_slice(full.get(offset..offset + tw as usize * 4)?);
+                }
+                buf
+            } else {
+                let r = renderer.render(RenderRequest {
+                    page: index, scale, tile: Some(Tile { x, y, w: tw, h: th }), tag: PRINT_TAG, ..Default::default()
+                });
+                if r.error.is_some() || r.width != tw || r.height != th || r.rgba.len() != pixels * 4 {
+                    return None;
+                }
+                r.rgba.to_vec()
+            };
             crate::print_raster::over_white(&mut rgba, false);
             let rgb: Vec<u8> = rgba.as_chunks::<4>().0.iter().flat_map(|p| [p[0], p[1], p[2]]).collect();
             let mut image = Dict::new();
@@ -666,5 +692,39 @@ mod tests {
         } else {
             assert_eq!(sent, source);
         }
+    }
+
+    #[test]
+    fn progressive_keeps_order_geometry_and_vectors() {
+        let source = Arc::new(pdf_of(|doc| vec![vector_page(doc), soft_masked_page(doc), vector_page(doc), soft_masked_page(doc)]));
+        let (count, indices) = progressive::plan(source.clone()).unwrap();
+        assert_eq!(indices, [1, 3]);
+        progressive::stream(source, count, &indices, 2, 72.0, |next| {
+            for i in 0..count {
+                let replacement = next(i, count)?;
+                assert_eq!(replacement.is_some(), indices.contains(&i));
+                if let Some(data) = replacement {
+                    let single = Document::open(Arc::new(data)).unwrap();
+                    let pages = pdfcraft_model::pages(&single);
+                    assert_eq!(pages.len(), 1);
+                    assert_eq!(pages[0].display_size(&single), (612.0, 792.0));
+                    assert!(!pdfcraft_preflight::page_uses_transparency(&single, &pages[0].dict));
+                    assert_eq!(page_images(&single, 0), [(612, 792, false)]);
+                }
+            }
+            Ok(())
+        }).unwrap();
+    }
+
+    #[test]
+    fn progressive_stops_on_repetition_or_early_driver_exit() {
+        let source = Arc::new(pdf_of(|doc| (0..5).map(|_| soft_masked_page(doc)).collect()));
+        let (count, indices) = progressive::plan(source.clone()).unwrap();
+        assert!(progressive::stream(source.clone(), count, &indices, 1, 72.0, |next| {
+            next(0, count)?;
+            next(0, count)?;
+            Ok(())
+        }).is_err());
+        assert!(progressive::stream(source, count, &indices, 1, 72.0, |_| Ok(())).is_err());
     }
 }

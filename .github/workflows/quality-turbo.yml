@@ -1,8 +1,8 @@
-name: Quality Turbo V35 Windows x64
+name: Quality Turbo V36 Windows x64
 on:
   workflow_dispatch:
   push:
-    branches: [main]
+    branches: [main, quality-v36-stream]
     paths:
       - '.github/workflows/quality-turbo.yml'
 permissions:
@@ -11,6 +11,9 @@ jobs:
   build:
     runs-on: windows-2025
     timeout-minutes: 360
+    env:
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
     steps:
       - uses: actions/checkout@v4
       - name: Rust 1.95
@@ -38,6 +41,8 @@ jobs:
           python scripts/quality_v17_layout.py
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python scripts/quality_v18_native.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python scripts/quality_v36_stream.py
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Check Windows UI and native profile integration
         run: cargo check --locked -p pdfcraft-ui-egui --tests
@@ -71,7 +76,7 @@ jobs:
         run: cargo build --locked --release -p pdfcraft
       - uses: actions/upload-artifact@v4
         with:
-          name: PdfCraft-Quality-Turbo-V35-Windows-x64
+          name: PdfCraft-Quality-Turbo-V36-Windows-x64
           path: |
             target/release/pdfcraft.exe
             QUALITY-TURBO-V2.md

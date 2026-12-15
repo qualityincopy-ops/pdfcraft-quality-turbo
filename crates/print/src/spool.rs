@@ -472,6 +472,24 @@ pub fn submit_prepared_with_progress(pdf: &[u8], job: &Job, rasterized: bool, pr
     craft_print::submit_with_progress(&pdf, &spooled(job), progress).map_err(|e| crate::PrintError::Spool(e.to_string()))
 }
 
+/// Keep the Windows provider lock through job creation only. The pinned native
+/// adapter signals progress(0, count) after it has finished the DEVMODE conversion.
+#[cfg(windows)]
+pub fn submit_progressive(
+    pdf: &[u8], job: &Job, progress: &mut dyn FnMut(usize, usize), source: &mut craft_print::SheetSource<'_>,
+) -> Result<String, crate::PrintError> {
+    if let Some(dll) = missing_print_dll() {
+        return Err(unavailable(dll));
+    }
+    let pdf = spooled_pdf(pdf, crate::font_names::RENAME_FOR_SPOOLER);
+    let mut provider = Some(print_ticket_provider());
+    let resolved = windows_duplex::job(job);
+    craft_print::submit_sheets(&pdf, &spooled(resolved.as_ref()), &mut |sent, total| {
+        drop(provider.take());
+        progress(sent, total);
+    }, source).map_err(|e| crate::PrintError::Spool(e.to_string()))
+}
+
 /// The PDF as the system spooler takes it: with `rename` (Windows), its embedded TrueType and
 /// OpenType programs renamed, so Windows can't draw a subset's glyph numbers with an installed
 /// font of the same name (#3132, [`crate::font_names`]). A PDF that can't be read back goes as it
