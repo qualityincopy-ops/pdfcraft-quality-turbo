@@ -1,0 +1,26 @@
+name: PdfCraft Envio Direto Windows x64
+on:
+  workflow_dispatch:
+  push:
+    branches: [quality-envio-direto]
+    paths:
+      - 'windows/EnvioDireto/**'
+      - '.github/workflows/envio-direto.yml'
+permissions:
+  contents: read
+jobs:
+  direto:
+    runs-on: windows-2025
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: windows/EnvioDireto
+      - name: Compile and verify rendering in memory
+        shell: pwsh
+        run: ./windows/EnvioDireto/Build.ps1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PdfCraft-Direto-Windows-x64
+          path: windows/EnvioDireto/PdfCraft-Direto.exe
+          if-no-files-found: error

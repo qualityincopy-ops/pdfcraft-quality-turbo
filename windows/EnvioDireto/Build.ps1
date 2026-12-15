@@ -1,0 +1,21 @@
+$ErrorActionPreference = 'Stop'
+Set-Location $PSScriptRoot
+$refs = "${env:ProgramFiles(x86)}\Reference Assemblies\Microsoft\Framework\.NETFramework\v4.8"
+$sdk = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\UnionMetadata\*\Windows.winmd" | Sort-Object FullName -Descending | Select-Object -First 1
+$roslyn = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -find 'MSBuild\Current\Bin\Roslyn\csc.exe' | Select-Object -First 1
+if (!$roslyn -or !$sdk) { throw 'Windows SDK and Visual Studio are required to build.' }
+$rt = Get-ChildItem "$env:windir\Microsoft.NET\assembly\GAC_MSIL\System.Runtime.WindowsRuntime\*\System.Runtime.WindowsRuntime.dll" | Select-Object -First 1
+if (!$rt) { throw 'Windows Runtime reference missing' }
+$common = @('/nologo','/noconfig','/nostdlib+','/platform:x64','/codepage:65001','/optimize+','/deterministic+','/langversion:7.3',"/r:$($sdk.FullName)","/r:$($rt.FullName)")
+foreach ($dll in @('mscorlib','System','System.Core','System.Drawing','System.Windows.Forms')) {$common += "/r:$refs\$dll.dll"}
+foreach ($dll in @('System.Runtime','System.Runtime.InteropServices.WindowsRuntime','System.Threading.Tasks','System.IO','System.Collections','System.Runtime.InteropServices')) { if (Test-Path "$refs\Facades\$dll.dll") { $common += "/r:$refs\Facades\$dll.dll" } }
+& $roslyn @common /target:exe /out:Probe.exe Direto.cs
+if ($LASTEXITCODE -ne 0) {throw 'Probe build failed'}
+python prova.py
+if ($LASTEXITCODE -ne 0) {throw 'Test document failed'}
+.\Probe.exe --test .\prova.pdf
+if ($LASTEXITCODE -ne 0) {throw 'Render test failed'}
+Write-Host 'PASS - range, order, orientation, pixel colors, 300/600 DPI and cancellation'
+& $roslyn @common /target:winexe /out:PdfCraft-Direto.exe Direto.cs
+if ($LASTEXITCODE -ne 0) {throw 'Build failed'}
+Get-FileHash .\PdfCraft-Direto.exe -Algorithm SHA256 | Format-List
