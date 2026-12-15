@@ -262,6 +262,9 @@ sealed class Direto : Form {
     // Synthetic pages only. No print queue or hardware is used by this test.
     static void SelfTest(string path) {
         using(var book=new Book(path)) {
+#if TEST_PRINT
+            CheckPrintDocument(book);
+#endif
             if(book.Count!=6) throw new Exception("bad count");
             foreach(int resolution in new int[]{300,600}) {
                 Feed(book,2,6,resolution,delegate(Func<PageData> next) {
@@ -288,6 +291,49 @@ sealed class Direto : Form {
             }
         }
     }
+
+#if TEST_PRINT
+    // Only in the CI probe. Refuse anything other than the built-in file printer.
+    static void CheckPrintDocument(Book source) {
+        const string selected="Microsoft Print to PDF";
+        string output=Path.Combine(Path.GetTempPath(),"pdfcraft-proof-"+Guid.NewGuid().ToString("N")+".pdf");
+        try {
+            using(var doc=new PrintDocument()) {
+                doc.PrinterSettings.PrinterName=selected;
+                if(!doc.PrinterSettings.IsValid || doc.PrinterSettings.PrinterName!=selected) {
+                    Console.WriteLine("NO VIRTUAL QUEUE - only the in-memory tests can run on this Windows image.");
+                    return;
+                }
+                doc.PrinterSettings.PrintToFile=true;
+                doc.PrinterSettings.PrintFileName=output;
+                doc.PrintController=new StandardPrintController();
+                doc.DocumentName="PdfCraft synthetic proof";
+                int progress=0;
+                var watch=Stopwatch.StartNew();
+                var result=Print(source,doc,1,6,300,watch,delegate(int n){
+                    if(n!=++progress) throw new Exception("wrong print order");
+                },CancellationToken.None);
+                if(progress!=6) throw new Exception("incomplete print");
+                Console.WriteLine("VIRTUAL TIMING "+result);
+            }
+            using(var check=new Book(output)) {
+                if(check.Count!=6) throw new Exception("invalid virtual page count");
+                for(int i=0;i<6;i++) using(var page=check.Render(i,96,CancellationToken.None))
+                using(var image=new Bitmap(200,260))
+                using(var g=Graphics.FromImage(image)) {
+                    page.Draw(g,200,260);
+                    g.Flush();
+                    var pixel=image.GetPixel(100,130);
+                    if(i%2==1 ? pixel.R<160 || pixel.B>90 : pixel.B<160 || pixel.R>90)
+                        throw new Exception("virtual print blank or out of order at "+i);
+                }
+                Console.WriteLine("VIRTUAL PASS - six pages verified by reopening the result and sampling in order");
+            }
+        } finally {
+            if(File.Exists(output)) File.Delete(output);
+        }
+    }
+#endif
 
     [STAThread]
     static int Main(string[] args) {
