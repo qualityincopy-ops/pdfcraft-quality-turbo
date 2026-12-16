@@ -130,7 +130,7 @@ public static class QPrintDiag {
     }
 }
 '@
-$nativeOK=$false
+$script:nativeOK=$false
 Note 'Leitor nativo DEVMODE' { Add-Type -TypeDefinition $native -Language CSharp; $script:nativeOK=$true }
 
 # Windows PDF renderer, sample low-resolution pixels, not original customer content.
@@ -175,7 +175,7 @@ function Inspect-Pdf([string]$path) {
             $stream=[Windows.Storage.Streams.InMemoryRandomAccessStream]::new()
             Await-WinRt ($page.RenderToStreamAsync($stream,$opts)) | Out-Null
             $stream.Seek(0)
-            $net=[System.IO.WindowsRuntimeStreamExtensions]::AsStreamForRead($stream)
+            $net=[System.IO.WindowsRuntimeStreamExtensions]::AsStream($stream)
             $bmp=[System.Drawing.Bitmap]::new($net)
             $ink=0; $color=0; $total=0
             for($y=0;$y -lt $bmp.Height;$y+=2) {
@@ -211,7 +211,7 @@ function Inspect-Pdf([string]$path) {
 
 # Non-interactive smoke test (only for development CI). No print job is submitted.
 if ($env:PDFCRAFT_DIAG_SELFTEST -eq '1') {
-    if(-not $nativeOK){throw 'PInvoke compile failure'}
+    if(-not $script:nativeOK){Get-Content -LiteralPath $report;throw 'PInvoke compile failure'}
     if($env:PDFCRAFT_DIAG_PDF) {
         $r=Inspect-Pdf $env:PDFCRAFT_DIAG_PDF
         if($r.Count -ne 3 -or $r[0].Resultado -ne 'COR DETECTADA' -or $r[1].Resultado -ne 'CINZA/PRETO DETECTADO' -or $r[2].Resultado -ne 'POSSIVEL PAGINA VAZIA') {
@@ -243,7 +243,7 @@ Note 'PDF arquivo' {
     Save-Text 'PDF_arquivo.txt' @($f|Select-Object Name,FullName,Length,LastWriteTime|Format-List;Get-FileHash -LiteralPath $pdf -Algorithm SHA256|Format-List)
     Log ("PDF selecionado: {0}, {1:N1} MB" -f $f.Name,($f.Length/1MB))
 }
-$pdfRows=@()
+$script:pdfRows=@()
 Note 'PDF visual' {$script:pdfRows=Inspect-Pdf $pdf}
 # Optional existing PDF parser, no download.
 Note 'pdfinfo' {
@@ -263,7 +263,7 @@ do { $choice=Read-Host "Numero da impressora com problema (Enter = $def)"
 $queue=$queues[$index-1]
 Log "Fila monitorada: $queue"
 Save-Text 'Impressoras_instaladas.txt' $queues
-$colorDefault=$null; $supports=$null
+$script:colorDefault=$null; $script:supports=$null
 Note 'Configuracao da fila' {
     $q=Get-Printer -Name $queue | Where-Object Name -eq $queue | Select-Object -First 1
     Save-Text 'Fila_driver.txt' ($q|Select-Object Name,DriverName,PortName,PrinterStatus,Type,PrintProcessor,RenderingMode,Shared,KeepPrintedJobs|Format-List)
@@ -289,7 +289,7 @@ Note 'Capacidades do driver' {
 }
 # Enable diagnostic event channel only with explicit consent, no changes to printer settings.
 $channel='Microsoft-Windows-PrintService/Operational'
-$restoreLog=$false
+$script:restoreLog=$false
 Note 'Canal de eventos' {
     $logConfig=Get-WinEvent -ListLog $channel
     if(-not $logConfig.IsEnabled) {
@@ -302,13 +302,13 @@ Note 'Canal de eventos' {
         }
     }else{Log 'Canal operacional ja esta ativo.'}
 }
-$target='';$launched=$null;$unique=@{};$seenColors=@{};$testStart=Get-Date;$testResult='nao informado'
+$target='';$script:launched=$null;$unique=@{};$seenColors=@{};$testStart=Get-Date;$testResult='nao informado'
 try {
     Write-Host ''
     Write-Host 'Selecione o executavel real do PdfCraft (target\release\pdfcraft.exe), ou cancele para monitorar o programa aberto.'
     $initial=''
     $running=Get-Process -Name pdfcraft -ErrorAction SilentlyContinue | Select-Object -First 1
-    if($running){try{$initial=Split-Path -Parent $running.Path}catch{}}
+    if($running){try{$initial=Split-Path -Parent $running.Path; $f=Get-Item -LiteralPath $running.Path; Save-Text 'PdfCraft_em_execucao.txt' @($f|Select-Object Name,FullName,Length,LastWriteTime|Format-List;$f.VersionInfo|Format-List FileVersion,ProductVersion,ProductName;Get-FileHash -LiteralPath $f.FullName -Algorithm SHA256|Format-List)}catch{Log "Executavel em uso: $($_.Exception.Message)"}}
     $target=Pick-File 'Executavel do PdfCraft para diagnostico (opcional)' 'Executavel (*.exe)|*.exe' $initial
     if($target) {
         Note 'Executavel' {
@@ -321,13 +321,10 @@ try {
     $testStart=Get-Date
     if($target){
         Note 'Abrir programa instrumentado' {
-            $avail=(Get-CimInstance Win32_OperatingSystem).FreePhysicalMemory/1024
-            $budget=[Math]::Floor([Math]::Min(8192,[Math]::Max(256,$avail-2048)))
-            $env:PDFCRAFT_TURBO_WORK_MB=[string]$budget
-            $env:PDFCRAFT_TURBO_THREADS='4';$env:RUST_LOG='info';$env:RUST_BACKTRACE='1'
-            Log "Perfil neste processo: WORK_MB=$budget; THREADS=4; RUST_LOG=info"
+            $env:RUST_LOG='info';$env:RUST_BACKTRACE='1'
+            Log "Perfil neste processo, sem alterar memoria ou threads: WORK_MB=$env:PDFCRAFT_TURBO_WORK_MB; THREADS=$env:PDFCRAFT_TURBO_THREADS; RUST_LOG=info"
             $script:launched=Start-Process -FilePath $target -ArgumentList ('"{0}"' -f $pdf) -WorkingDirectory (Split-Path -Parent $target) -RedirectStandardOutput (Join-Path $root 'PdfCraft_stdout.txt') -RedirectStandardError (Join-Path $root 'PdfCraft_stderr.txt') -PassThru
-            Log "Processo iniciado PID=$($launched.Id)"
+            Log "Processo iniciado PID=$($script:launched.Id)"
         }
     }else{Log 'Abra o PDF no PdfCraft existente. O monitor continua sem reiniciar o programa.'}
     $watch=[Diagnostics.Stopwatch]::StartNew()
@@ -335,7 +332,7 @@ try {
     while($watch.Elapsed.TotalMinutes -lt 15) {
         $now=Get-Date;$ms=$watch.ElapsedMilliseconds
         try {
-            if($nativeOK){$jobs=@([QPrintDiag]::Snapshot($queue))}
+            if($script:nativeOK){$jobs=@([QPrintDiag]::Snapshot($queue))}
             else{$jobs=@(Get-PrintJob -PrinterName $queue | Select-Object @{n='Id';e={$_.Id}},@{n='Name';e={$_.DocumentName}},JobStatus,TotalPages,PagesPrinted,Size)}
             $current=@{}
             foreach($j in $jobs) {
@@ -406,7 +403,7 @@ try {
             Save-Text $filename ($ev|Select-Object TimeCreated,Id,LevelDisplayName,ProviderName,Message|Format-List)
         }
     }
-    if($restoreLog){& wevtutil.exe sl $channel /e:false;Log "Restauracao canal operacional: codigo $LASTEXITCODE"}
+    if($script:restoreLog){& wevtutil.exe sl $channel /e:false;Log "Restauracao canal operacional: codigo $LASTEXITCODE"}
 }
 
 # Locate app-owned recent logs, limited to known PdfCraft data folders.
@@ -429,16 +426,16 @@ Note 'Processos finais' {
     Save-Text 'Processos_finais.txt' (Get-Process -Name pdfcraft,PdfCraft-Turbo,spoolsv,PrintIsolationHost,splwow64 -ErrorAction SilentlyContinue|Select-Object Id,ProcessName,Path,CPU,WorkingSet64,PrivateMemorySize64,Responding|Format-List)
 }
 Log 'CONCLUSAO PRELIMINAR (hipoteses; depende do papel e do mesmo trabalho na fila)'
-if($supports -eq $false){Log 'Driver informa impressora sem suporte a cor. Cor em papel nao e possivel nesse equipamento/fila.'}
-if($colorDefault -eq $false){Log 'Padrao da fila configurado para monocromatico. Verifique a cor no DEVMODE do trabalho, que pode sobrescrever o padrao.'}
-if($pdfRows.Count){
-    if(@($pdfRows|Where-Object Resultado -eq 'COR DETECTADA').Count -eq 0){Log 'A amostra do PDF nao encontrou cor. Isso nao exclui detalhes de cor pequenos.'}
-    if(@($pdfRows|Where-Object Resultado -eq 'POSSIVEL PAGINA VAZIA').Count){Log 'Ha paginas sem tinta na amostra do leitor Windows. Veja numeros em PDF_paginas.csv; detalhes finos podem escapar.'}
+if($script:supports -eq $false){Log 'Driver informa impressora sem suporte a cor. Cor em papel nao e possivel nesse equipamento/fila.'}
+if($script:colorDefault -eq $false){Log 'Padrao da fila configurado para monocromatico. Verifique a cor no DEVMODE do trabalho, que pode sobrescrever o padrao.'}
+if($script:pdfRows.Count){
+    if(@($script:pdfRows|Where-Object Resultado -eq 'COR DETECTADA').Count -eq 0){Log 'A amostra do PDF nao encontrou cor. Isso nao exclui detalhes de cor pequenos.'}
+    if(@($script:pdfRows|Where-Object Resultado -eq 'POSSIVEL PAGINA VAZIA').Count){Log 'Ha paginas sem tinta na amostra do leitor Windows. Veja numeros em PDF_paginas.csv; detalhes finos podem escapar.'}
 }
 if($seenColors.Count){Log ('DEVMODE dos trabalhos capturados: '+(($seenColors.GetEnumerator()|ForEach-Object{"ID $($_.Key)=$($_.Value)"}) -join '; '))}
 else{Log 'Nenhum DEVMODE real capturado: o trabalho pode ter sido muito rapido, remoto, ou sem permissao.'}
 if($testResult -in '1','2' -and $adobe -eq '1'){Log 'Adobe correto e PdfCraft em branco na mesma fila: investigue renderizador/transformacao e envio do PdfCraft, alem da interacao com o driver.'}
-if($testResult -eq '3' -and $supports -eq $true){Log 'Impressora suporta cor e papel saiu PB: compare amostra do PDF, DEVMODE do trabalho e configuracao do driver.'}
+if($testResult -eq '3' -and $script:supports -eq $true){Log 'Impressora suporta cor e papel saiu PB: compare amostra do PDF, DEVMODE do trabalho e configuracao do driver.'}
 Log 'Fila aceitou/saiu != imagem correta no papel. Os dados de tempo contam a partir do inicio da captura, nao do clique exato.'
 $zip=$root+'.zip'
 try{
