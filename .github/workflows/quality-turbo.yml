@@ -5,6 +5,8 @@ on:
     branches: [main, quality-v39-konica]
     paths:
       - '.github/workflows/quality-turbo.yml'
+      - 'crates/ui-egui/src/workflows/print_ui.rs'
+      - 'scripts/quality_v39.py'
 permissions:
   contents: read
 jobs:
