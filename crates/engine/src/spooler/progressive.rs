@@ -19,7 +19,7 @@ pub(super) fn plan(bytes: Arc<Vec<u8>>) -> Option<(usize, Vec<usize>, (f64, f64)
     let pages = pdfcraft_model::pages(&doc);
     let size = pages.first()?.display_size(&doc);
     let media = pages.first()?.dict.get(b"MediaBox")?;
-    if pages.len() < 2 || pages.iter().any(|page| {
+    if pages.iter().any(|page| {
         page.display_size(&doc) != size || page.dict.get(b"MediaBox") != Some(media)
             || [b"CropBox".as_slice(), b"Rotate", b"UserUnit", b"Annots"].iter().any(|key| page.dict.contains(key))
     }) {
@@ -126,6 +126,6 @@ pub fn submit(
     }
     let workers = crate::quality_turbo::workers(indices.len(), (768usize << 20).saturating_add(bytes.len()));
     stream(bytes.clone(), count, &indices, size, workers, FLATTEN_DPI, |next| {
-        spool::submit_progressive(&bytes, job, progress, next).map_err(|e| io::Error::other(e.to_string()))
+        spool::submit_progressive(&bytes, job, progress, next, indices.len() == count).map_err(|e| io::Error::other(e.to_string()))
     }).map_err(|e| format!("{e} Confira a fila antes de reenviar."))
 }

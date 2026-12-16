@@ -249,7 +249,12 @@ fn sheet_picture(
     let mut content = format!("q {} cm\n", matrix(page.view_matrix(doc)));
     // Render an ordinary sheet once. Windows still gets images no larger than
     // FLATTEN_TILE, cut from those same pixels. Oversize sheets keep bounded tiles.
-    let whole = if width <= 4096 && height <= 4096 && width.max(height) > FLATTEN_TILE {
+    // A3 at 300 dpi also fits a single 68 MiB RGBA surface. Retain the
+    // tile fallback when the renderer or a small work budget requires it.
+    let fits = (width <= 4096 && height <= 4096)
+        || (width.max(height) <= 5120 && u64::from(width) * u64::from(height) <= 18_000_000
+            && crate::quality_turbo::work_budget() >= 2048usize << 20);
+    let whole = if fits && width.max(height) > FLATTEN_TILE {
         let r = renderer.render(RenderRequest {
             page: index, scale, tile: Some(Tile { x: 0, y: 0, w: width, h: height }), tag: PRINT_TAG, ..Default::default()
         });
@@ -708,6 +713,21 @@ mod tests {
         let input = Arc::new(red_page());
         let prepared = prepare_shared(input.clone(), &mut crate::print::spool::Job::default(), false);
         assert!(Arc::ptr_eq(&input, &prepared));
+    }
+
+    #[test]
+    fn single_transparent_sheet_can_stream() {
+        #[cfg(windows)]
+        assert_eq!(crate::print::spool::memory_pdf_pages(&red_page()), Some(1));
+        let source = Arc::new(pdf_of(|doc| vec![soft_masked_page(doc)]));
+        let (count, indices, size) = progressive::plan(source.clone()).unwrap();
+        assert_eq!(indices, [0]);
+        progressive::stream(source, count, &indices, size, 1, 72.0, |next| {
+            let bytes = next(0, count)?.unwrap();
+            let out = Document::open(Arc::new(bytes)).unwrap();
+            assert_eq!(page_images(&out, 0), [(612, 792, false)]);
+            Ok(())
+        }).unwrap();
     }
 
     #[test]

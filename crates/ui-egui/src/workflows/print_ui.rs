@@ -100,26 +100,27 @@ struct PreparedPrint {
     driver_gray: bool,
     flatten: bool,
     grey_pages: bool,
+    protected: bool,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 impl PreparedPrintCache {
     const MAX_BYTES: usize = 512 << 20;
 
-    fn lookup(&self, bytes: &[u8], job: &mut spool::Job, flatten: bool) -> Option<Arc<Vec<u8>>> {
+    fn lookup(&self, bytes: &[u8], job: &mut spool::Job, flatten: bool, protected: bool) -> Option<Arc<Vec<u8>>> {
         let driver_gray = std::env::var("PDFCRAFT_TURBO_DRIVER_GRAY").ok().as_deref() == Some("1");
         let entry = self.0.as_ref()?;
-        if entry.grayscale == job.grayscale && entry.driver_gray == driver_gray && entry.flatten == flatten && entry.input.as_slice() == bytes {
+        if entry.protected == protected && entry.grayscale == job.grayscale && entry.driver_gray == driver_gray && entry.flatten == flatten && entry.input.as_slice() == bytes {
             job.grey_pages = entry.grey_pages;
             Some(entry.output.clone())
         } else { None }
     }
 
-    fn store(&mut self, input: Arc<Vec<u8>>, output: Arc<Vec<u8>>, job: &spool::Job, flatten: bool) {
+    fn store(&mut self, input: Arc<Vec<u8>>, output: Arc<Vec<u8>>, job: &spool::Job, flatten: bool, protected: bool) {
         let additional = if Arc::ptr_eq(&input, &output) { 0 } else { output.len() };
         if input.len().saturating_add(additional) <= Self::MAX_BYTES {
             let driver_gray = std::env::var("PDFCRAFT_TURBO_DRIVER_GRAY").ok().as_deref() == Some("1");
-            self.0 = Some(PreparedPrint { input, output, grayscale: job.grayscale, driver_gray, flatten, grey_pages: job.grey_pages });
+            self.0 = Some(PreparedPrint { input, output, protected, grayscale: job.grayscale, driver_gray, flatten, grey_pages: job.grey_pages });
         }
     }
 
@@ -128,7 +129,7 @@ impl PreparedPrintCache {
         prepare: impl FnOnce(Vec<u8>, &mut spool::Job, bool) -> Vec<u8>) -> Arc<Vec<u8>> {
         let driver_gray = std::env::var("PDFCRAFT_TURBO_DRIVER_GRAY").ok().as_deref() == Some("1");
         if let Some(entry) = &self.0 {
-            if entry.grayscale == job.grayscale && entry.driver_gray == driver_gray && entry.flatten == flatten && entry.input == bytes {
+            if entry.grayscale == job.grayscale && entry.driver_gray == driver_gray && entry.flatten == flatten && !entry.protected && entry.input.as_slice() == bytes.as_slice() {
                 job.grey_pages = entry.grey_pages;
                 log::info!("Quality Turbo: prepared PDF cache hit; copies={}", job.copies);
                 return entry.output.clone();
@@ -140,7 +141,7 @@ impl PreparedPrintCache {
         let output = Arc::new(prepare(bytes, job, flatten));
         if let Some(input) = input {
             if input.len().saturating_add(output.len()) <= Self::MAX_BYTES {
-                self.0 = Some(PreparedPrint { input: Arc::new(input), output: output.clone(), grayscale: job.grayscale,
+                self.0 = Some(PreparedPrint { protected: false, input: Arc::new(input), output: output.clone(), grayscale: job.grayscale,
                     driver_gray, flatten, grey_pages: job.grey_pages });
             }
         }
@@ -153,6 +154,10 @@ impl PreparedPrintCache {
 fn quality_turbo_prepared_cache_exact_document_and_options() {
     let mut cache = PreparedPrintCache::default();
     let mut job = spool::Job::default();
+    let source = Arc::new(vec![2, 4]);
+    cache.store(source.clone(), source.clone(), &job, false, true);
+    assert!(cache.lookup(&source, &mut job, false, false).is_none());
+    assert!(Arc::ptr_eq(&source, &cache.lookup(&source, &mut job, false, true).unwrap()));
     let first = cache.prepare_with(vec![1], &mut job, false, |_, _, _| vec![7]);
     job.copies = 12;
     job.duplex = Some(spool::Duplex::LongEdge);
@@ -703,13 +708,16 @@ impl PdfCraftApp {
                 // A GDI (v3) driver gets transparent sheets flattened (#6155, #5838, #5940); XPS (v4)
                 // drivers print them as they are.
                 let started = std::time::Instant::now();
+                #[cfg(windows)]
+                let _scope = spool::begin_print(queued_at.elapsed());
                 let flatten = !rasterized && job.printer.as_deref().is_some_and(spool::gdi_driver);
                 log::info!("Quality Turbo: driver classification={}ms, copies={}, duplex={:?}, collate={}", started.elapsed().as_millis(), job.copies, job.duplex, job.collate);
-                // Preserve the existing whole-job route for copy expansion, image/ICC jobs,
-                // custom spoolers and scaling changes. Stream only imposed single-copy sheets.
-                let progressive = cfg!(windows) && flatten && job.copies == 1 && job.scaling == spool::Scaling::Exact
+                // Driver-managed, uncollated copies need only one pass through the sheets.
+                // Collated copies may require software expansion with duplex padding.
+                let progressive = cfg!(windows) && flatten && (job.copies == 1 || !job.collate) && job.scaling == spool::Scaling::Exact
                     && spooler.is_none() && std::env::var("PDFCRAFT_TURBO_STREAM").as_deref() != Ok("0");
                 let flatten = flatten && !progressive;
+                let protected = cfg!(windows) && !progressive && spooler.is_none() && !rasterized;
                 let prepare_started = std::time::Instant::now();
                 let bytes = if cfg!(windows) && rasterized {
                     // Already rendered once. Only lossless image tiling required by Windows remains.
@@ -719,13 +727,15 @@ impl PdfCraftApp {
                     // Never hold the shared cache mutex during expensive document preparation.
                     let hit = {
                         let cache = prepared_cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-                        cache.lookup(&bytes, &mut job, flatten)
+                        cache.lookup(&bytes, &mut job, flatten, protected)
                     };
                     if let Some(hit) = hit { hit } else {
                         let input = Arc::new(bytes);
                         let output = pdfcraft_engine::spooler::prepare_shared(input.clone(), &mut job, flatten);
+                        #[cfg(windows)]
+                        let output = if protected { spool::protect_fonts(output) } else { output };
                         if input.len() <= PreparedPrintCache::MAX_BYTES {
-                            prepared_cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner).store(input, output.clone(), &job, flatten);
+                            prepared_cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner).store(input, output.clone(), &job, flatten, protected);
                         }
                         output
                     }
@@ -749,12 +759,12 @@ impl PdfCraftApp {
                     Some(submit) => submit(&bytes, &job),
                     #[cfg(windows)]
                     None if progressive => pdfcraft_engine::spooler::submit_progressive(bytes, &job, &mut report),
-                    None => spool::submit_prepared_with_progress(&bytes, &job, rasterized, &mut report).map_err(|e| e.to_string()),
+                    None => spool::submit_prepared_with_progress(&bytes, &job, rasterized || protected, &mut report).map_err(|e| e.to_string()),
                 };
                 log::info!("Quality Turbo: spool submission={}ms, total={}ms, ok={}", send_started.elapsed().as_millis(),
                     queued_at.elapsed().as_millis(), result.is_ok());
                 result.map(|msg| match first_page {
-                    Some(first) => format!("{msg} · V37 · 1ª página aceita em {first:.1} s · envio em {:.1} s", queued_at.elapsed().as_secs_f64()),
+                    Some(first) => format!("{msg} · V38 · 1ª página aceita em {first:.1} s · envio em {:.1} s", queued_at.elapsed().as_secs_f64()),
                     None => msg,
                 })
             })
