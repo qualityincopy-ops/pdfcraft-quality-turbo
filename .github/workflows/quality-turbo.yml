@@ -56,7 +56,7 @@ jobs:
           $dll = Get-ChildItem target/debug/build -Recurse -Filter pdfium.dll | Where-Object { Test-Path (Join-Path $_.DirectoryName ".sigstore-verified") } | Select-Object -First 1
           if (!$dll) { throw "verified PDFium DLL missing" }
           $dll.DirectoryName >> $env:GITHUB_PATH
-      - name: Verify GDI output contains actual page colors
+      - name: Verify 113 GDI sheets contain actual page colors and arrive in order
         run: cargo test --locked -p pdfcraft-engine quality_v39_gdi_prints_nonblank_pages_in_order -- --nocapture
       - name: Test print engine
         run: cargo test --locked -p pdfcraft-engine printing_as_image_sends_pictures_instead_of_pages

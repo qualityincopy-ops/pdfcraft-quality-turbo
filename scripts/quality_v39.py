@@ -94,7 +94,7 @@ pub fn konica_direct(name: &str) -> bool {
     // Queue labels normally include the vendor/model. Renamed queues can opt in
     // with an explicit per-queue label, without changing any other printer.
     let lower = name.to_ascii_lowercase();
-    ["konica","bizhub","558e","c368","c308"].iter().any(|x| lower.contains(*x))
+    lower.contains("558e") && !lower.contains("c558e")
         || std::env::var("PDFCRAFT_GDI_PRINTER").ok().as_deref() == Some(name)
 }
 
@@ -102,11 +102,13 @@ pub fn quality_gdi_probe(input: &std::path::Path, output: &std::path::Path) -> R
     let dev = named_device("Microsoft Print to PDF").ok_or_else(|| spool_error("virtual printer unavailable"))?;
     let start = std::time::Instant::now();
     let mut sent = 0;
+    let mut expected = 0;
     PdfiumPrinter::new(dev).print_with_progress(input, PrintTicket::default(), |pages,total| {
         sent = pages;
-        eprintln!("V39 GDI {pages}/{total} elapsed {:?}", start.elapsed());
+        expected = total;
+        if pages <= 1 || pages == total { eprintln!("V39 GDI {pages}/{total} elapsed {:?}", start.elapsed()); }
     }, |id,_| eprintln!("V39 native job {id}"), Some(output)).map_err(spool_error)?;
-    if sent != 2 { return Err(spool_error("wrong page count")); }
+    if sent == 0 || sent != expected { return Err(spool_error("wrong page count")); }
     Ok(())
 }
 """)

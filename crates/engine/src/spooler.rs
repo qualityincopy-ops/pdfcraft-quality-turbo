@@ -757,13 +757,15 @@ mod tests {
     fn quality_v39_gdi_prints_nonblank_pages_in_order() {
         assert!(crate::print::spool::konica_direct("KONICA MINOLTA 558e"));
         assert!(!crate::print::spool::konica_direct("Epson WF-C5710"));
-        // Two distinct colored rectangles in the center of Letter pages, safely
+        assert!(!crate::print::spool::konica_direct("KONICA MINOLTA C368"));
+        // Distinct colored rectangles in the center of 113 Letter pages, safely
         // inside the printable area. Inspect the actual virtual spooler PDF,
         // rather than trusting a successful StartDoc/EndDoc return.
-        let source = pdf_of(|doc| vec![
-            page(doc, Dict::new(), b"1 0 0 rg 200 300 212 192 re f"),
-            page(doc, Dict::new(), b"0 0 1 rg 200 300 212 192 re f"),
-        ]);
+        let source = pdf_of(|doc| (0..113).map(|i| {
+            let content: &[u8] = if i % 2 == 0 { b"1 0 0 rg 200 300 212 192 re f" }
+                else { b"0 0 1 rg 200 300 212 192 re f" };
+            page(doc, Dict::new(), content)
+        }).collect());
         let dir = std::env::temp_dir().join(format!("pdfcraft-v39-gdi-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let input = dir.join("input.pdf");
@@ -773,13 +775,13 @@ mod tests {
         crate::print::spool::quality_gdi_probe(&input, &output).unwrap();
         let out = Arc::new(std::fs::read(&output).unwrap());
         let mut renderer = PageRenderer::new(out, RenderConfig::default());
-        assert_eq!(renderer.page_count(), 2);
-        for page in 0..2 {
+        assert_eq!(renderer.page_count(), 113);
+        for page in 0..113 {
             let r = renderer.render(RenderRequest { page, scale: 1.0, tag: PRINT_TAG, ..Default::default() });
             assert!(r.error.is_none(), "{:?}", r.error);
             let i = ((r.height / 2 * r.width + r.width / 2) * 4) as usize;
             let pixel = &r.rgba[i..i+4];
-            let channel = if page == 0 { 0 } else { 2 };
+            let channel = if page % 2 == 0 { 0 } else { 2 };
             assert!(pixel[channel] > 180 && pixel[1] < 100 && pixel[2-channel] < 100, "{pixel:?}");
         }
         let _ = std::fs::remove_dir_all(dir);
