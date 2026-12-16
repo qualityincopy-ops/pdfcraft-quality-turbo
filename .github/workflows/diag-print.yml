@@ -1,0 +1,45 @@
+name: Verify PDF print diagnostics
+on:
+  push:
+    branches: [quality-diag-print]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: windows-2025
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+      - name: Create artificial three-page PDF
+        shell: python
+        run: |
+          from pathlib import Path
+          import os
+          objs=[b'<< /Type /Catalog /Pages 2 0 R >>',b'<< /Type /Pages /Count 3 /Kids [3 0 R 5 0 R 7 0 R] >>']
+          for i,body in enumerate((b'1 0 0 rg 70 80 200 200 re f',b'0 0 0 rg 70 80 200 200 re f',b'')):
+              objs += [f'<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << >> /Contents {4+2*i} 0 R >>'.encode(), f'<< /Length {len(body)} >>\nstream\n'.encode()+body+b'\nendstream']
+          data=bytearray(b'%PDF-1.4\n')
+          offsets=[0]
+          for n,o in enumerate(objs,1):
+              offsets.append(len(data))
+              data.extend(f'{n} 0 obj\n'.encode()+o+b'\nendobj\n')
+          xref=len(data)
+          data.extend(f'xref\n0 {len(offsets)}\n0000000000 65535 f \n'.encode())
+          for x in offsets[1:]: data.extend(f'{x:010d} 00000 n \n'.encode())
+          data.extend(f'trailer\n<< /Size {len(offsets)} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n'.encode())
+          Path('diagnostic-fixture.pdf').write_bytes(data)
+      - name: Parse PowerShell and execute actual BAT
+        shell: pwsh
+        run: |
+          $bat = (Resolve-Path 'windows/Diagnostico_Completo_PdfCraft_Quality.bat').Path
+          $lines = [IO.File]::ReadAllLines($bat)
+          $i = [Array]::IndexOf($lines,'#===QUALITY_POWERSHELL===')
+          if ($i -lt 0) { throw "payload missing" }
+          $script = $lines[($i+1)..($lines.Length-1)] -join [Environment]::NewLine
+          $tokens=$null; $errors=$null
+          [System.Management.Automation.Language.Parser]::ParseInput($script,[ref]$tokens,[ref]$errors) | Out-Null
+          if ($errors.Count) { $errors | Format-List; throw "parse failed" }
+          $env:PDFCRAFT_DIAG_SELFTEST='1'
+          $env:PDFCRAFT_DIAG_PDF=(Resolve-Path diagnostic-fixture.pdf).Path
+          cmd.exe /d /c $bat
+          if ($LASTEXITCODE) { throw "Self test failed $LASTEXITCODE" }
