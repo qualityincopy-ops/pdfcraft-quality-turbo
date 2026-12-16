@@ -1,0 +1,57 @@
+name: Turbo V38 launcher
+on:
+  push:
+    branches: [quality-v38-auto]
+permissions:
+  contents: read
+jobs:
+  launcher:
+    runs-on: windows-2025
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compile and verify Windows launcher
+        shell: pwsh
+        run: |
+          $compiler = "$env:windir\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
+          $base = Join-Path $env:RUNNER_TEMP 'Teste com espaços'
+          New-Item -ItemType Directory "$base\target\release" -Force | Out-Null
+          $app = "$base\PdfCraft-Turbo.exe"
+          & $compiler /nologo /codepage:65001 /target:winexe /platform:x64 /optimize+ /r:System.Windows.Forms.dll "/out:$app" windows/TurboAuto.cs
+          if ($LASTEXITCODE) {throw "Compile failed"}
+          @'
+          using System;
+          using System.IO;
+          class Probe {
+            static void Main(string[] args) {
+              File.WriteAllLines(Environment.GetEnvironmentVariable("PROBE_PATH"),new string[] {
+                Environment.GetEnvironmentVariable("PDFCRAFT_TURBO_THREADS"),
+                Environment.GetEnvironmentVariable("PDFCRAFT_TURBO_WORK_MB"),
+                args.Length.ToString(),String.Join("|",args)
+              });
+            }
+          }
+          '@ | Set-Content "$base\probe.cs"
+          & $compiler /nologo /target:winexe "/out:$base\target\release\pdfcraft.exe" "$base\probe.cs"
+          if ($LASTEXITCODE) {throw "Probe failed"}
+          foreach($n in 0,1,2) {
+            $env:PROBE_PATH = "$base\probe$n.txt"
+            $list = @("C:\Loja & Cia\São José 🥂 10%.pdf","C:\teste (2).pdf") | Select-Object -First $n
+            $list = @($list | Where-Object {$_})
+            $psi = [Diagnostics.ProcessStartInfo]::new($app)
+            $psi.UseShellExecute = $false
+            foreach($item in $list){$psi.ArgumentList.Add($item)}
+            $p = [Diagnostics.Process]::Start($psi)
+            if (!$p.WaitForExit(15000) -or $p.ExitCode -ne 0) {throw "Launch failed"}
+            for($i=0;$i -lt 100 -and !(Test-Path $env:PROBE_PATH);$i++){Start-Sleep -Milliseconds 100}
+            Start-Sleep -Milliseconds 150
+            $lines = [IO.File]::ReadAllLines($env:PROBE_PATH)
+            if ($lines[0] -ne '4' -or [int]$lines[1] -lt 256 -or [int]$lines[1] -gt 8192 -or [int]$lines[2] -ne $n -or $lines[3] -cne ($list -join '|')) {throw "Arguments or budget failed $n"}
+            Write-Host "PASS $n arguments and Turbo environment"
+          }
+          Copy-Item $app .
+      - uses: actions/upload-artifact@v4
+        with:
+          name: TurboAuto
+          path: PdfCraft-Turbo.exe
+          if-no-files-found: error
