@@ -55,7 +55,12 @@ pub fn spooler_copy(bytes: Vec<u8>, job: &mut crate::print::spool::Job, flatten_
     if !cfg!(windows) {
         return bytes;
     }
-    let mut bytes = Arc::new(bytes);
+    let result = prepare_shared(Arc::new(bytes), job, flatten_transparency);
+    Arc::unwrap_or_clone(result)
+}
+
+/// Share the original with the print cache when preparation leaves the PDF unchanged.
+pub fn prepare_shared(mut bytes: Arc<Vec<u8>>, job: &mut crate::print::spool::Job, flatten_transparency: bool) -> Arc<Vec<u8>> {
     // Explicit opt-in for a tested monochrome driver. Leave grayscale requested on the
     // driver and never claim the PDF has already been converted. Default remains compatible.
     let driver_gray = std::env::var("PDFCRAFT_TURBO_DRIVER_GRAY").ok().as_deref() == Some("1");
@@ -72,8 +77,8 @@ pub fn spooler_copy(bytes: Vec<u8>, job: &mut crate::print::spool::Job, flatten_
     if flatten_transparency && let Some(flat) = flattened(bytes.clone(), FLATTEN_DPI) {
         bytes = Arc::new(flat);
     }
-    // Once `tiled` returns, its document is gone and `bytes` is the only owner left: no copy.
-    tiled(bytes.clone()).unwrap_or_else(|| Arc::try_unwrap(bytes).unwrap_or_else(|shared| (*shared).clone()))
+    // Keep the same allocation if no image required tiling.
+    tiled(bytes.clone()).map(Arc::new).unwrap_or(bytes)
 }
 
 /// `bytes` with every colour on every page, its comments and form fields included, turned grey by
@@ -695,11 +700,22 @@ mod tests {
     }
 
     #[test]
+    fn print_buffer_scales_with_available_budget_and_sheet_area() {
+        let a4 = (595.0, 842.0);
+        let depth = progressive::depth(a4, 300.0, 4, 6144usize.saturating_mul(1 << 20));
+        assert!(depth > progressive::depth(a4, 300.0, 4, 512 << 20));
+        assert!(depth > progressive::depth((1800.0, 2700.0), 300.0, 4, 6144usize.saturating_mul(1 << 20)));
+        let input = Arc::new(red_page());
+        let prepared = prepare_shared(input.clone(), &mut crate::print::spool::Job::default(), false);
+        assert!(Arc::ptr_eq(&input, &prepared));
+    }
+
+    #[test]
     fn progressive_keeps_order_geometry_and_vectors() {
         let source = Arc::new(pdf_of(|doc| vec![vector_page(doc), soft_masked_page(doc), vector_page(doc), soft_masked_page(doc)]));
-        let (count, indices) = progressive::plan(source.clone()).unwrap();
+        let (count, indices, size) = progressive::plan(source.clone()).unwrap();
         assert_eq!(indices, [1, 3]);
-        progressive::stream(source, count, &indices, 2, 72.0, |next| {
+        progressive::stream(source, count, &indices, size, 2, 72.0, |next| {
             for i in 0..count {
                 let replacement = next(i, count)?;
                 assert_eq!(replacement.is_some(), indices.contains(&i));
@@ -719,12 +735,12 @@ mod tests {
     #[test]
     fn progressive_stops_on_repetition_or_early_driver_exit() {
         let source = Arc::new(pdf_of(|doc| (0..5).map(|_| soft_masked_page(doc)).collect()));
-        let (count, indices) = progressive::plan(source.clone()).unwrap();
-        assert!(progressive::stream(source.clone(), count, &indices, 1, 72.0, |next| {
+        let (count, indices, size) = progressive::plan(source.clone()).unwrap();
+        assert!(progressive::stream(source.clone(), count, &indices, size, 1, 72.0, |next| {
             next(0, count)?;
             next(0, count)?;
             Ok(())
         }).is_err());
-        assert!(progressive::stream(source, count, &indices, 1, 72.0, |_| Ok(())).is_err());
+        assert!(progressive::stream(source, count, &indices, size, 1, 72.0, |_| Ok(())).is_err());
     }
 }

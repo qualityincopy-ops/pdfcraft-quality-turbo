@@ -1,6 +1,6 @@
 //! A single Windows print job can read its vector sheets immediately. Only the sheets
 //! requiring GDI transparency conversion wait for an opaque replacement. Each lane
-//! keeps its own renderer, one ready sheet and at most one sheet under construction.
+//! keeps its own renderer, a bounded queue and at most one sheet under construction.
 use super::{Arc, Dict, FLATTEN_DPI, MAX_FLATTENED_BYTES, Object, PageRenderer, Picture, RenderConfig, SaveOptions, Stream, sheet_picture, write_full};
 use pdfcraft_cos::Document;
 use std::io;
@@ -14,7 +14,7 @@ fn error() -> io::Error {
 
 // The UI imposes a fresh sheet with origin (0,0), no inherited transform or annotations.
 // Do not replace rotated, cropped or differently oriented sheets on this path.
-pub(super) fn plan(bytes: Arc<Vec<u8>>) -> Option<(usize, Vec<usize>)> {
+pub(super) fn plan(bytes: Arc<Vec<u8>>) -> Option<(usize, Vec<usize>, (f64, f64))> {
     let doc = Document::open(bytes).ok()?;
     let pages = pdfcraft_model::pages(&doc);
     let size = pages.first()?.display_size(&doc);
@@ -30,7 +30,7 @@ pub(super) fn plan(bytes: Arc<Vec<u8>>) -> Option<(usize, Vec<usize>)> {
         return None;
     }
     let indices = pdfcraft_preflight::transparent_page_indices(&doc, &pages);
-    Some((pages.len(), indices))
+    Some((pages.len(), indices, size))
 }
 
 fn encode(picture: Picture, size: (f64, f64)) -> Option<Vec<u8>> {
@@ -57,14 +57,25 @@ fn encode(picture: Picture, size: (f64, f64)) -> Option<Vec<u8>> {
     write_full(&doc, &SaveOptions::default()).ok()
 }
 
+// Allow at most 1/16 of the work estimate (512 MiB ceiling) for queued PDFs.
+// Count four bytes per output pixel and a margin for PDF objects. No up-front allocation.
+pub(super) fn depth(size: (f64, f64), dpi: f64, workers: usize, budget: usize) -> usize {
+    let scale = super::flatten_scale(size.0, size.1, dpi);
+    let pixels = (size.0 * scale).ceil() * (size.1 * scale).ceil();
+    if !pixels.is_finite() || pixels <= 0.0 { return 1; }
+    let estimated = ((pixels * 4.0) as usize).saturating_add(1 << 20);
+    ((budget / 16).min(512 << 20) / workers.max(1) / estimated).clamp(1, 3)
+}
+
 pub(super) fn stream<T>(
-    bytes: Arc<Vec<u8>>, count: usize, indices: &[usize], workers: usize, dpi: f64,
+    bytes: Arc<Vec<u8>>, count: usize, indices: &[usize], size: (f64, f64), workers: usize, dpi: f64,
     send: impl FnOnce(&mut Next<'_>) -> io::Result<T>,
 ) -> io::Result<T> {
     std::thread::scope(|scope| {
+        let capacity = depth(size, dpi, workers, crate::quality_turbo::work_budget());
         let mut lanes = Vec::new();
         for lane in 0..workers {
-            let (tx, rx) = std::sync::mpsc::sync_channel(1);
+            let (tx, rx) = std::sync::mpsc::sync_channel(capacity);
             let input = bytes.clone();
             std::thread::Builder::new().name(format!("Print {lane}")).spawn_scoped(scope, move || {
                 let Ok(doc) = Document::open(input.clone()) else { return };
@@ -106,7 +117,7 @@ pub fn submit(
     bytes: Arc<Vec<u8>>, job: &crate::print::spool::Job, progress: &mut dyn FnMut(usize, usize),
 ) -> Result<String, String> {
     use crate::print::spool;
-    let Some((count, indices)) = plan(bytes.clone()) else {
+    let Some((count, indices, size)) = plan(bytes.clone()) else {
         let flat = super::flattened(bytes.clone(), FLATTEN_DPI);
         return spool::submit_with_progress(flat.as_deref().unwrap_or(&bytes), job, progress).map_err(|e| e.to_string());
     };
@@ -114,7 +125,7 @@ pub fn submit(
         return spool::submit_with_progress(&bytes, job, progress).map_err(|e| e.to_string());
     }
     let workers = crate::quality_turbo::workers(indices.len(), (768usize << 20).saturating_add(bytes.len()));
-    stream(bytes.clone(), count, &indices, workers, FLATTEN_DPI, |next| {
+    stream(bytes.clone(), count, &indices, size, workers, FLATTEN_DPI, |next| {
         spool::submit_progressive(&bytes, job, progress, next).map_err(|e| io::Error::other(e.to_string()))
     }).map_err(|e| format!("{e} Confira a fila antes de reenviar."))
 }
