@@ -7,6 +7,7 @@ on:
       - '.github/workflows/quality-turbo.yml'
       - 'crates/ui-egui/src/workflows/print_ui.rs'
       - 'scripts/quality_v39.py'
+      - 'windows/TurboAuto.cs'
 permissions:
   contents: read
 jobs:
@@ -18,6 +19,14 @@ jobs:
       CARGO_PROFILE_DEV_DEBUG: "0"
     steps:
       - uses: actions/checkout@v4
+      - name: Compile and validate Turbo launcher first
+        shell: pwsh
+        run: |
+          $compiler = "$env:windir\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
+          $source = (Resolve-Path -LiteralPath 'windows\TurboAuto.cs').Path
+          $output = Join-Path $PWD.Path 'PdfCraft-Turbo.exe'
+          & $compiler /nologo /codepage:65001 /target:winexe /platform:x64 /optimize+ /r:System.Windows.Forms.dll "/out:$output" $source
+          if ($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath $output -PathType Leaf)) { throw "launcher compile failed" }
       - name: Rust 1.95
         shell: pwsh
         run: |
@@ -94,9 +103,9 @@ jobs:
           $dll = Get-ChildItem target/release/build -Recurse -Filter pdfium.dll | Where-Object { Test-Path (Join-Path $_.DirectoryName ".sigstore-verified") } | Select-Object -First 1
           if (!$dll) { throw "verified release PDFium DLL missing" }
           Copy-Item $dll.FullName target/release/pdfium.dll
-          $compiler = "$env:windir\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
-          & $compiler /nologo /codepage:65001 /target:winexe /platform:x64 /optimize+ /r:System.Windows.Forms.dll /out:PdfCraft-Turbo.exe windows/TurboAuto.cs
-          if ($LASTEXITCODE) { throw "launcher compile failed" }
+          foreach ($file in @('target/release/pdfcraft.exe', 'target/release/pdfium.dll', 'PdfCraft-Turbo.exe')) {
+            if (!(Test-Path -LiteralPath $file -PathType Leaf) -or (Get-Item -LiteralPath $file).Length -eq 0) { throw "Missing or empty package file: $file" }
+          }
       - uses: actions/upload-artifact@v4
         with:
           name: PdfCraft-Quality-Turbo-V39-Windows-x64
