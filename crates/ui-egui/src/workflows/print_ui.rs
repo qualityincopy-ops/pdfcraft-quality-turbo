@@ -710,7 +710,11 @@ impl PdfCraftApp {
                 let started = std::time::Instant::now();
                 #[cfg(windows)]
                 let _scope = spool::begin_print(queued_at.elapsed());
-                let flatten = !rasterized && job.printer.as_deref().is_some_and(spool::gdi_driver);
+                #[cfg(windows)]
+                let direct = spooler.is_none() && job.printer.as_deref().is_some_and(spool::konica_direct);
+                #[cfg(not(windows))]
+                let direct = false;
+                let flatten = !direct && !rasterized && job.printer.as_deref().is_some_and(spool::gdi_driver);
                 log::info!("Quality Turbo: driver classification={}ms, copies={}, duplex={:?}, collate={}", started.elapsed().as_millis(), job.copies, job.duplex, job.collate);
                 // Driver-managed, uncollated copies need only one pass through the sheets.
                 // Collated copies may require software expansion with duplex padding.
@@ -719,7 +723,19 @@ impl PdfCraftApp {
                 let flatten = flatten && !progressive;
                 let protected = cfg!(windows) && !progressive && spooler.is_none() && !rasterized;
                 let prepare_started = std::time::Instant::now();
-                let bytes = if cfg!(windows) && rasterized {
+                let bytes = if direct {
+                    // PDFium handles vector content, fonts and transparency itself.
+                    // Monochrome jobs may still need the application's grey conversion
+                    // for drivers that don't expose a grayscale ticket option.
+                    let source = Arc::new(bytes);
+                    if job.grayscale && !rasterized {
+                        match pdfcraft_engine::spooler::greyed(source.clone()) {
+                            Some(Some(grey)) => { job.grey_pages = true; Arc::new(grey) }
+                            Some(None) => { job.grey_pages = true; source }
+                            None => source,
+                        }
+                    } else { source }
+                } else if cfg!(windows) && rasterized {
                     // Already rendered once. Only lossless image tiling required by Windows remains.
                     let source = Arc::new(bytes);
                     Arc::new(pdfcraft_engine::spooler::tiled(source.clone()).unwrap_or_else(|| Arc::try_unwrap(source).unwrap_or_else(|b| (*b).clone())))
@@ -759,12 +775,12 @@ impl PdfCraftApp {
                     Some(submit) => submit(&bytes, &job),
                     #[cfg(windows)]
                     None if progressive => pdfcraft_engine::spooler::submit_progressive(bytes, &job, &mut report),
-                    None => spool::submit_prepared_with_progress(&bytes, &job, rasterized || protected, &mut report).map_err(|e| e.to_string()),
+                    None => spool::submit_prepared_with_progress(&bytes, &job, rasterized || protected || direct, &mut report).map_err(|e| e.to_string()),
                 };
                 log::info!("Quality Turbo: spool submission={}ms, total={}ms, ok={}", send_started.elapsed().as_millis(),
                     queued_at.elapsed().as_millis(), result.is_ok());
                 result.map(|msg| match first_page {
-                    Some(first) => format!("{msg} · V38 · 1ª página aceita em {first:.1} s · envio em {:.1} s", queued_at.elapsed().as_secs_f64()),
+                    Some(first) => format!("{msg} · V39 · 1ª página aceita em {first:.1} s · envio em {:.1} s", queued_at.elapsed().as_secs_f64()),
                     None => msg,
                 })
             })

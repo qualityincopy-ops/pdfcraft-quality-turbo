@@ -1,8 +1,8 @@
-name: Quality Turbo V38 Windows x64
+name: Quality Turbo V39 Windows x64
 on:
   workflow_dispatch:
   push:
-    branches: [main, quality-v36-stream]
+    branches: [main, quality-v39-konica]
     paths:
       - '.github/workflows/quality-turbo.yml'
 permissions:
@@ -46,8 +46,18 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python scripts/quality_v38.py
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python scripts/quality_v39.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Check Windows UI and native profile integration
         run: cargo check --locked -p pdfcraft-ui-egui --tests
+      - name: Locate verified PDFium runtime
+        shell: pwsh
+        run: |
+          $dll = Get-ChildItem target/debug/build -Recurse -Filter pdfium.dll | Where-Object { Test-Path (Join-Path $_.DirectoryName ".sigstore-verified") } | Select-Object -First 1
+          if (!$dll) { throw "verified PDFium DLL missing" }
+          $dll.DirectoryName >> $env:GITHUB_PATH
+      - name: Verify GDI output contains actual page colors
+        run: cargo test --locked -p pdfcraft-engine quality_v39_gdi_prints_nonblank_pages_in_order -- --nocapture
       - name: Test print engine
         run: cargo test --locked -p pdfcraft-engine printing_as_image_sends_pictures_instead_of_pages
       - name: Test transparency
@@ -76,11 +86,22 @@ jobs:
         run: cargo test --locked -p pdfcraft-ui-egui --lib quality_v14_native_settings_reach_job_only_for_selected_printer
       - name: Build release
         run: cargo build --locked --release -p pdfcraft
+      - name: Assemble V39
+        shell: pwsh
+        run: |
+          $dll = Get-ChildItem target/release/build -Recurse -Filter pdfium.dll | Where-Object { Test-Path (Join-Path $_.DirectoryName ".sigstore-verified") } | Select-Object -First 1
+          if (!$dll) { throw "verified release PDFium DLL missing" }
+          Copy-Item $dll.FullName target/release/pdfium.dll
+          $compiler = "$env:windir\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
+          & $compiler /nologo /codepage:65001 /target:winexe /platform:x64 /optimize+ /r:System.Windows.Forms.dll /out:PdfCraft-Turbo.exe windows/TurboAuto.cs
+          if ($LASTEXITCODE) { throw "launcher compile failed" }
       - uses: actions/upload-artifact@v4
         with:
-          name: PdfCraft-Quality-Turbo-V38-Windows-x64
+          name: PdfCraft-Quality-Turbo-V39-Windows-x64
           path: |
             target/release/pdfcraft.exe
+            target/release/pdfium.dll
+            PdfCraft-Turbo.exe
             QUALITY-TURBO-V2.md
             QUALITY-TURBO-V6.md
             QUALITY-TURBO-V7.md

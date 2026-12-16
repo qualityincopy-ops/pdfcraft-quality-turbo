@@ -458,7 +458,7 @@ pub fn submit_with_progress(pdf: &[u8], job: &Job, progress: &mut dyn FnMut(usiz
 }
 
 #[cfg(windows)]
-pub use craft_print::{begin_print, memory_pdf_pages};
+pub use craft_print::{begin_print, memory_pdf_pages, konica_direct, quality_gdi_probe};
 
 /// Keep driver-safe font names in the same cache as prepared image tiles.
 #[cfg(windows)]
