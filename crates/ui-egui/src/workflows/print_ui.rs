@@ -728,7 +728,7 @@ impl PdfCraftApp {
                     // The monochrome 558e handles grayscale in its own driver.
                     // Other explicitly selected GDI queues keep grey conversion.
                     let source = Arc::new(bytes);
-                    if job.grayscale && !rasterized && !printer.to_ascii_lowercase().contains("558e") {
+                    if job.grayscale && !rasterized && !job.printer.as_deref().is_some_and(|name| name.to_ascii_lowercase().contains("558e")) {
                         match pdfcraft_engine::spooler::greyed(source.clone()) {
                             Some(Some(grey)) => { job.grey_pages = true; Arc::new(grey) }
                             Some(None) => { job.grey_pages = true; source }
