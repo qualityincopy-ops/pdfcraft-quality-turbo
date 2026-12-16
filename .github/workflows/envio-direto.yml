@@ -21,6 +21,6 @@ jobs:
         run: ./windows/EnvioDireto/Build.ps1
       - uses: actions/upload-artifact@v4
         with:
-          name: PdfCraft-Direto-Windows-x64
+          name: PdfCraft-Direto-V2-Windows-x64
           path: windows/EnvioDireto/PdfCraft-Direto.exe
           if-no-files-found: error

@@ -16,7 +16,7 @@ using Color = System.Drawing.Color;
 // This module only handles a finished, saved PDF, one page per side.
 // The Windows dialog owns all printer-specific settings, including copies and duplex.
 sealed class Direto : Form {
-    const string TitleText = "PdfCraft  ·  Envio direto";
+    const string TitleText = "PdfCraft  ·  Envio direto V2";
     readonly Button choose = new Button(), send = new Button(), cancel = new Button();
     readonly ComboBox dpi = new ComboBox();
     readonly Label name = new Label(), status = new Label(), detail = new Label();
@@ -37,7 +37,7 @@ sealed class Direto : Form {
         StartPosition = FormStartPosition.CenterScreen;
         MaximizeBox = false;
         FormBorderStyle = FormBorderStyle.FixedSingle;
-        var heading = new Label {Text="Envio direto", Font=new Font("Segoe UI",18,FontStyle.Bold)};
+        var heading = new Label {Text="Envio direto V2", Font=new Font("Segoe UI",18,FontStyle.Bold)};
         Add(heading,20,14,304,44);
         Add(choose,390,17,154,36); choose.Text="&Abrir PDF";
         Add(name,23,73,520,25); name.AutoEllipsis=true; name.Text="Abra um PDF ou solte o arquivo aqui.";
@@ -122,6 +122,7 @@ sealed class Direto : Form {
                 started=true; status.Text="Abrindo trabalho em "+printer+"…";
                 var token=stop.Token;
                 Action<int> report=delegate(int done) {
+                    if(done>1 && done<n && done%4!=0) return;
                     BeginInvoke((Action)delegate {
                         if(stop==null || token.IsCancellationRequested) return;
                         bar.Value=Math.Min(bar.Maximum,done);
@@ -140,13 +141,28 @@ sealed class Direto : Form {
     }
 
     sealed class Book : IDisposable {
-        readonly FileStream file;
+        readonly Stream file;
+        readonly byte[] snapshot;
+        // Keep only a small, immutable source in RAM. Independent readers can reuse
+        // those exact bytes even if someone replaces the file on disk.
+        public bool CanShare {get {return snapshot!=null;}}
+        public Book Reader(){return new Book(null,snapshot);}
         readonly IRandomAccessStream input;
         readonly PdfDocument pdf;
         public readonly int Count;
-        public Book(string path) {
-            file=new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.Read);
+        public Book(string path,byte[] shared=null) {
             try {
+                snapshot=shared;
+                if(shared==null) {
+                    var source=new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.Read);
+                    file=source;
+                    if(source.Length<=96L*1024*1024) {
+                        snapshot=new byte[(int)source.Length];
+                        source.ReadExactly(snapshot);
+                        source.Dispose();
+                    }
+                }
+                if(snapshot!=null) file=new MemoryStream(snapshot,false);
                 input=file.AsRandomAccessStream();
                 pdf=PdfDocument.LoadFromStreamAsync(input).AsTask().GetAwaiter().GetResult();
                 if(pdf.IsPasswordProtected || pdf.PageCount==0 || pdf.PageCount>32767)
@@ -154,26 +170,45 @@ sealed class Direto : Form {
                 Count=checked((int)pdf.PageCount);
             } catch { Dispose(); throw; }
         }
-        public void Dispose() {if(input!=null) input.Dispose(); file.Dispose();}
-        public PageData Render(int index,int resolution,CancellationToken ct) {
+        public void Dispose() {if(input!=null) input.Dispose(); if(file!=null) file.Dispose();}
+        public PageData Render(int index,int resolution,CancellationToken ct,Task<SizeF> paper=null) {
             ct.ThrowIfCancellationRequested();
             using(var page=pdf.GetPage((uint)index)) {
                 double w=page.Size.Width,h=page.Size.Height;
                 if(!(w>0 && h>0)) throw new InvalidDataException("Tamanho de página inválido.");
                 double scale=resolution/96.0;
                 double pw=Math.Ceiling(w*scale),ph=Math.Ceiling(h*scale);
+                // Large originals are fit to the actual printable area at the requested
+                // output DPI, instead of building a gigantic full-size intermediate.
+                if(paper!=null && (pw*ph>10000000 || pw>8192 || ph>8192)) {
+                    SizeF area=paper.WaitAsync(ct).GetAwaiter().GetResult();
+                    double x=area.Width*resolution/100.0, y=area.Height*resolution/100.0;
+                    if((x>y)!=(w>h)) (x,y)=(y,x);
+                    double fit=Math.Min(x/w,y/h);
+                    if(fit>0 && fit<scale) {pw=Math.Ceiling(w*fit); ph=Math.Ceiling(h*fit);}
+                }
                 if(pw>16384 || ph>16384 || pw*ph>72000000)
                     throw new InvalidDataException("Página muito grande. Selecione 300 DPI ou use o leitor completo.");
                 var settings=new PdfPageRenderOptions {
                     DestinationWidth=(uint)pw,DestinationHeight=(uint)ph,
                     IsIgnoringHighContrast=true, BitmapEncoderId=BitmapEncoder.BmpEncoderId
                 };
-                var data=new PageData(index);
-                try {
-                    page.RenderToStreamAsync(data.Buffer,settings).AsTask(ct).GetAwaiter().GetResult();
-                    data.Buffer.Seek(0);
-                    return data;
-                } catch {data.Dispose();throw;}
+                // A failed conversion can be retried losslessly before the driver sees
+                // a page. Never retry a submitted page or a whole print job.
+                for(int attempt=0;;attempt++) {
+                    var data=new PageData(index);
+                    try {
+                        page.RenderToStreamAsync(data.Buffer,settings).AsTask(ct).GetAwaiter().GetResult();
+                        if(data.Buffer.Size==0) throw new InvalidDataException("Imagem vazia.");
+                        data.Buffer.Seek(0);
+                        return data;
+                    } catch(Exception ex) {
+                        data.Dispose();
+                        ct.ThrowIfCancellationRequested();
+                        if(attempt!=0 || ex is OutOfMemoryException) throw;
+                        settings.BitmapEncoderId=BitmapEncoder.PngEncoderId;
+                    }
+                }
             }
         }
     }
@@ -195,53 +230,108 @@ sealed class Direto : Form {
         }
     }
 
-    // The producer runs concurrently with the driver. Only two ready bitmaps
-    // may wait; stopping the consumer always disconnects the producer.
-    static void Feed(Book book,int first,int last,int resolution,Action<Func<PageData>> consume,CancellationToken token) {
-        using(var linked=CancellationTokenSource.CreateLinkedTokenSource(token))
-        using(var queue=new BlockingCollection<PageData>(resolution>300?1:2)) {
+    // Workers are capped according to estimated available RAM. No large
+    // reservation, no system printer polling and no concurrent calls on one PDF reader.
+    static int Workers(Book book,int n,int dpi) {
+        if(n<=1 || !book.CanShare) return 1;
+        var mem=GC.GetGCMemoryInfo();
+        long available=mem.TotalAvailableMemoryBytes;
+        if(mem.MemoryLoadBytes>0 && mem.HighMemoryLoadThresholdBytes>0)
+            available=Math.Min(available, Math.Max(0L,mem.HighMemoryLoadThresholdBytes-mem.MemoryLoadBytes));
+        long budget=Math.Min(6L<<30,available/2);
+        int slots=(int)(budget/((dpi>300?1024L:512L)<<20));
+        return Math.Max(1,Math.Min(n,Math.Min(slots,Math.Min(4,Environment.ProcessorCount))));
+    }
+
+    static void Feed(Book book,int first,int last,int resolution,Action<Func<PageData>> consume,
+                     CancellationToken token,Task<SizeF> paper=null) {
+        int count=Workers(book,last-first+1,resolution);
+        using(var linked=CancellationTokenSource.CreateLinkedTokenSource(token)) {
             var ct=linked.Token;
-            var producer=Task.Run(delegate {
-                try {
-                    for(int i=first-1;i<last;i++) {
-                        PageData page=book.Render(i,resolution,ct);
-                        try { queue.Add(page,ct); }
-                        catch {page.Dispose();throw;}
-                    }
-                } finally {queue.CompleteAdding();}
-            });
+            var lanes=new BlockingCollection<PageData>[count];
+            var tasks=new Task[count];
             try {
+                for(int lane=0;lane<count;lane++) {
+                    int offset=lane;
+                    var queue=lanes[lane]=new BlockingCollection<PageData>(1);
+                    tasks[lane]=Task.Factory.StartNew(delegate {
+                        int i=first-1+offset;
+                        Book reader=null;
+                        try {
+                            ct.ThrowIfCancellationRequested();
+                            reader=offset==0?book:book.Reader();
+                            for(;i<last;i+=count) {
+                                var page=reader.Render(i,resolution,ct,paper);
+                                try {queue.Add(page,ct);}
+                                catch {page.Dispose();throw;}
+                            }
+                        } catch(OperationCanceledException) {throw;}
+                        catch(Exception ex) {
+                            throw new InvalidDataException("Página "+(i+1)+". "+ex.GetBaseException().Message);
+                        } finally {
+                            queue.CompleteAdding();
+                            if(offset!=0 && reader!=null) reader.Dispose();
+                        }
+                    },CancellationToken.None,TaskCreationOptions.LongRunning,TaskScheduler.Default);
+                }
                 int expected=first-1;
                 consume(delegate {
+                    ct.ThrowIfCancellationRequested();
+                    int lane=(expected-(first-1))%count;
                     PageData page;
-                    if(!queue.TryTake(out page,Timeout.Infinite,ct)) {
-                        producer.GetAwaiter().GetResult();
+                    if(expected>=last || !lanes[lane].TryTake(out page,Timeout.Infinite,ct)) {
+                        tasks[lane].GetAwaiter().GetResult();
                         throw new InvalidDataException("Documento incompleto.");
                     }
-                    if(page.Index!=expected++) {page.Dispose(); throw new InvalidDataException("Ordem de páginas incorreta.");}
+                    if(page.Index!=expected++) {page.Dispose();throw new InvalidDataException("Ordem de páginas incorreta.");}
                     return page;
                 });
-                producer.GetAwaiter().GetResult();
                 if(expected!=last) throw new InvalidDataException("Documento incompleto.");
+                Task.WhenAll(tasks).GetAwaiter().GetResult();
             } finally {
                 linked.Cancel();
-                try{producer.GetAwaiter().GetResult();}catch(Exception){/* consumer already failed */}
-                PageData spare;
-                while(queue.TryTake(out spare)) spare.Dispose();
+                foreach(var t in tasks) if(t!=null) {
+                    try {t.GetAwaiter().GetResult();} catch(Exception) { /* propagate the original failure */ }
+                }
+                foreach(var queue in lanes) if(queue!=null) {
+                    PageData spare;
+                    while(queue.TryTake(out spare)) spare.Dispose();
+                    queue.Dispose();
+                }
             }
         }
+    }
+
+    // Observe the native job creation without enumerating or querying the queues.
+    sealed class TimedController : PrintController {
+        readonly StandardPrintController native=new StandardPrintController();
+        readonly Stopwatch clock;
+        public double OpenSeconds {get;private set;}
+        public TimedController(Stopwatch watch){clock=watch;}
+        public override void OnStartPrint(PrintDocument doc,PrintEventArgs args) {
+            native.OnStartPrint(doc,args);
+            OpenSeconds=clock.Elapsed.TotalSeconds;
+        }
+        public override Graphics OnStartPage(PrintDocument doc,PrintPageEventArgs args){return native.OnStartPage(doc,args);}
+        public override void OnEndPage(PrintDocument doc,PrintPageEventArgs args){native.OnEndPage(doc,args);}
+        public override void OnEndPrint(PrintDocument doc,PrintEventArgs args){native.OnEndPrint(doc,args);}
     }
 
     static string Print(Book book,PrintDocument job,int first,int last,int resolution,Stopwatch clock,Action<int> report,CancellationToken token) {
         int drawn=0,total=last-first+1;
         double firstDraw=0;
         bool aborted=false;
+        var paper=new TaskCompletionSource<SizeF>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var controller=new TimedController(clock);
+        job.PrintController=controller;
         Feed(book,first,last,resolution,delegate(Func<PageData> next) {
             job.PrintPage+=delegate(object sender,PrintPageEventArgs e) {
                 try {
                     token.ThrowIfCancellationRequested();
+                    var area=e.Graphics.VisibleClipBounds;
+                    if(!(area.Width>0 && area.Height>0)) throw new InvalidDataException("Área inválida no driver.");
+                    paper.TrySetResult(area.Size);
                     using(PageData page=next()) {
-                        var area=e.Graphics.VisibleClipBounds;
                         page.Draw(e.Graphics,area.Width,area.Height);
                     }
                     token.ThrowIfCancellationRequested();
@@ -255,8 +345,9 @@ sealed class Direto : Form {
             token.ThrowIfCancellationRequested();
             job.Print();
             if(aborted || drawn!=total) throw new OperationCanceledException();
-        },token);
-        return String.Format("1ª página desenhada em {0:N1} s   ·   Envio concluído em {1:N1} s",firstDraw,clock.Elapsed.TotalSeconds);
+        },token,paper.Task);
+        return String.Format("Driver aberto em {0:N1} s  ·  1ª pág. em {1:N1} s  ·  Envio em {2:N1} s",
+                             controller.OpenSeconds,firstDraw,clock.Elapsed.TotalSeconds);
     }
 
     // Synthetic pages only. No print queue or hardware is used by this test.
@@ -264,6 +355,7 @@ sealed class Direto : Form {
         using(var book=new Book(path)) {
 #if TEST_PRINT
             CheckPrintDocument(book);
+            CheckMixed();
 #endif
             if(book.Count!=6) throw new Exception("bad count");
             foreach(int resolution in new int[]{300,600}) {
@@ -293,6 +385,32 @@ sealed class Direto : Form {
     }
 
 #if TEST_PRINT
+    static void CheckMixed() {
+        using(var b=new Book("mixed.pdf")) {
+            if(b.Count!=113) throw new Exception("Invalid test PDF");
+            var area=Task.FromResult(new SizeF(800,1100));
+            var clock=Stopwatch.StartNew();
+            double firstMs=0;
+            Feed(b,1,b.Count,300,delegate(Func<PageData> next) {
+                for(int i=0;i<b.Count;i++) using(var p=next())
+                using(var canvas=new Bitmap(120,160))
+                using(var g=Graphics.FromImage(canvas)) {
+                    p.Draw(g,120,160);
+                    g.Flush();
+                    if(i==0) firstMs=clock.Elapsed.TotalMilliseconds;
+                    var c=canvas.GetPixel(60,80);
+                    bool ok=i==112 ? c.B>200 && c.R<40 :
+                        i%4==0 ? c.R>75 && c.B>75 && c.G<40 :
+                        i%4==1 ? c.G>120 && c.R<100 :
+                        i%4==2 ? c.R>210 && c.G>210 && c.B>210 :
+                        c.R>210 && c.B<45;
+                    if(p.Index!=i || !ok) throw new Exception("Mixed sheet "+i+" "+c);
+                }
+            },CancellationToken.None,area);
+            Console.WriteLine("MIXED PASS 113 pages 300 DPI / {0} workers / first {1:N0} ms / total {2:N2} s / peak process {3} MiB",
+                Workers(b,b.Count,300),firstMs,clock.Elapsed.TotalSeconds,Process.GetCurrentProcess().PeakWorkingSet64>>20);
+        }
+    }
     // Only in the CI probe. Refuse anything other than the built-in file printer.
     static void CheckPrintDocument(Book source) {
         const string selected="Microsoft Print to PDF";

@@ -19,3 +19,29 @@ for i in range(6):
     b = f"{color} rg 0 0 {w} {h} re f\n"
     objects.extend([f"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {w} {h}] /Resources << >> /Contents {4+2*i} 0 R >>",f"<< /Length {len(b)} >>\nstream\n{b}endstream"])
 Path("prova.pdf").write_bytes(emit(objects))
+
+# Original stress document: an embedded Type 3 glyph drawn from rectangles,
+# a translucent overlay and a shared 2600x3500 RGB test raster. No client files.
+import zlib
+def stream(header,data):
+    return f"<< {header} /Length {len(data)} >>\nstream\n{data}\nendstream"
+objects=["<< /Type /Catalog /Pages 2 0 R >>","",
+         "<< /Type /ExtGState /ca 0.5 /CA 0.5 >>",
+         "<< /Type /Font /Subtype /Type3 /FontBBox [0 0 500 700] /FontMatrix [0.001 0 0 0.001 0 0] /Encoding << /Type /Encoding /Differences [65 /Mark] >> /FirstChar 65 /LastChar 65 /Widths [550] /Resources << >> /CharProcs << /Mark 5 0 R >> >>",
+         stream("","550 0 d0 0 0 500 700 re f")]
+raw=(bytes((40,170,80))*2600)*3500
+objects.append(stream("/Type /XObject /Subtype /Image /Width 2600 /Height 3500 /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter [/ASCIIHexDecode /FlateDecode]",zlib.compress(raw).hex()+">"))
+kids=[]
+for i in range(113):
+    k=len(objects)+1
+    kids.append(f"{k} 0 R")
+    width,height=(2380,3368) if i==112 else (595,842)
+    content="0 0 1 rg 0 0 595 842 re f "
+    if i%4==0:content+="q /Half gs 1 0 0 rg 0 0 595 842 re f Q"
+    if i%4==1:content+="q 595 0 0 842 0 0 cm /Img Do Q"
+    if i%4==2:content+="1 1 1 rg BT /Mark 120 Tf 270 380 Td (A) Tj ET"
+    if i%4==3:content+="1 0 0 rg 0 0 595 842 re f"
+    if i==112:content="0 0 1 rg 0 0 2380 3368 re f"
+    objects.extend([f"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {width} {height}] /Resources << /Font << /Mark 4 0 R >> /ExtGState << /Half 3 0 R >> /XObject << /Img 6 0 R >> >> /Contents {k+1} 0 R >>",stream("",content)])
+objects[1]="<< /Type /Pages /Count 113 /Kids ["+" ".join(kids)+"] >>"
+Path("mixed.pdf").write_bytes(emit(objects))
