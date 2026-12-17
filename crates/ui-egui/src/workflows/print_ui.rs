@@ -780,7 +780,7 @@ impl PdfCraftApp {
                 log::info!("Quality Turbo: spool submission={}ms, total={}ms, ok={}", send_started.elapsed().as_millis(),
                     queued_at.elapsed().as_millis(), result.is_ok());
                 result.map(|msg| match first_page {
-                    Some(first) => format!("{msg} · V40 · 1ª página aceita em {first:.1} s · envio em {:.1} s", queued_at.elapsed().as_secs_f64()),
+                    Some(first) => format!("{msg} · V41 · 1ª página aceita em {first:.1} s · envio em {:.1} s", queued_at.elapsed().as_secs_f64()),
                     None => msg,
                 })
             })
