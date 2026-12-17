@@ -1,8 +1,8 @@
-name: Quality Ultra Turbo V40 Windows x64
+name: Quality Ultra Turbo V41 Windows x64
 on:
   workflow_dispatch:
   push:
-    branches: [quality-v40-cascade]
+    branches: [quality-v41-konica-dib]
     paths:
       - '.github/workflows/quality-turbo.yml'
       - 'crates/ui-egui/src/workflows/print_ui.rs'
@@ -12,6 +12,7 @@ on:
       - 'crates/engine/src/quality_turbo.rs'
       - 'crates/engine/src/spooler.rs'
       - 'crates/engine/src/spooler/progressive.rs'
+      - 'crates/print/src/spool.rs'
 permissions:
   contents: read
 jobs:
@@ -73,6 +74,8 @@ jobs:
           $dll.DirectoryName >> $env:GITHUB_PATH
       - name: Verify 113 in-memory GDI sheets contain actual page colors and arrive in order
         run: cargo test --locked -p pdfcraft-engine quality_v39_gdi_prints_nonblank_pages_in_order -- --nocapture
+      - name: Verify direct DIB pages and order
+        run: cargo test --locked -p pdfcraft-engine quality_v41_dib_nonblank_different_pages -- --nocapture
       - name: Test print engine
         run: cargo test --locked -p pdfcraft-engine printing_as_image_sends_pictures_instead_of_pages
       - name: Test transparency
@@ -101,7 +104,7 @@ jobs:
         run: cargo test --locked -p pdfcraft-ui-egui --lib quality_v14_native_settings_reach_job_only_for_selected_printer
       - name: Build release
         run: cargo build --locked --release -p pdfcraft
-      - name: Assemble V40
+      - name: Assemble V41
         shell: pwsh
         run: |
           $dll = Get-ChildItem target/release/build -Recurse -Filter pdfium.dll | Where-Object { Test-Path (Join-Path $_.DirectoryName ".sigstore-verified") } | Select-Object -First 1
@@ -112,7 +115,7 @@ jobs:
           }
       - uses: actions/upload-artifact@v4
         with:
-          name: PdfCraft-Quality-Ultra-Turbo-V40-Windows-x64
+          name: PdfCraft-Quality-Ultra-Turbo-V41-Windows-x64
           path: |
             target/release/pdfcraft.exe
             target/release/pdfium.dll
