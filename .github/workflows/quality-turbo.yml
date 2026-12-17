@@ -1,13 +1,17 @@
-name: Quality Turbo V39 Windows x64
+name: Quality Ultra Turbo V40 Windows x64
 on:
   workflow_dispatch:
   push:
-    branches: [main, quality-v39-konica]
+    branches: [quality-v40-cascade]
     paths:
       - '.github/workflows/quality-turbo.yml'
       - 'crates/ui-egui/src/workflows/print_ui.rs'
       - 'scripts/quality_v39.py'
+      - 'scripts/quality_v38.py'
       - 'windows/TurboAuto.cs'
+      - 'crates/engine/src/quality_turbo.rs'
+      - 'crates/engine/src/spooler.rs'
+      - 'crates/engine/src/spooler/progressive.rs'
 permissions:
   contents: read
 jobs:
@@ -67,7 +71,7 @@ jobs:
           $dll = Get-ChildItem target/debug/build -Recurse -Filter pdfium.dll | Where-Object { Test-Path (Join-Path $_.DirectoryName ".sigstore-verified") } | Select-Object -First 1
           if (!$dll) { throw "verified PDFium DLL missing" }
           $dll.DirectoryName >> $env:GITHUB_PATH
-      - name: Verify 113 GDI sheets contain actual page colors and arrive in order
+      - name: Verify 113 in-memory GDI sheets contain actual page colors and arrive in order
         run: cargo test --locked -p pdfcraft-engine quality_v39_gdi_prints_nonblank_pages_in_order -- --nocapture
       - name: Test print engine
         run: cargo test --locked -p pdfcraft-engine printing_as_image_sends_pictures_instead_of_pages
@@ -97,7 +101,7 @@ jobs:
         run: cargo test --locked -p pdfcraft-ui-egui --lib quality_v14_native_settings_reach_job_only_for_selected_printer
       - name: Build release
         run: cargo build --locked --release -p pdfcraft
-      - name: Assemble V39
+      - name: Assemble V40
         shell: pwsh
         run: |
           $dll = Get-ChildItem target/release/build -Recurse -Filter pdfium.dll | Where-Object { Test-Path (Join-Path $_.DirectoryName ".sigstore-verified") } | Select-Object -First 1
@@ -108,7 +112,7 @@ jobs:
           }
       - uses: actions/upload-artifact@v4
         with:
-          name: PdfCraft-Quality-Turbo-V39-Windows-x64
+          name: PdfCraft-Quality-Ultra-Turbo-V40-Windows-x64
           path: |
             target/release/pdfcraft.exe
             target/release/pdfium.dll
