@@ -57,14 +57,14 @@ fn encode(picture: Picture, size: (f64, f64)) -> Option<Vec<u8>> {
     write_full(&doc, &SaveOptions::default()).ok()
 }
 
-// Allow at most 1/16 of the work estimate (512 MiB ceiling) for queued PDFs.
+// Reserve up to 1/8 of the work estimate (1 GiB ceiling) for queued PDFs.
 // Count four bytes per output pixel and a margin for PDF objects. No up-front allocation.
 pub(super) fn depth(size: (f64, f64), dpi: f64, workers: usize, budget: usize) -> usize {
     let scale = super::flatten_scale(size.0, size.1, dpi);
     let pixels = (size.0 * scale).ceil() * (size.1 * scale).ceil();
     if !pixels.is_finite() || pixels <= 0.0 { return 1; }
     let estimated = ((pixels * 4.0) as usize).saturating_add(1 << 20);
-    ((budget / 16).min(512 << 20) / workers.max(1) / estimated).clamp(1, 3)
+    ((budget / 8).min(1024 << 20) / workers.max(1) / estimated).clamp(1, 16)
 }
 
 pub(super) fn stream<T>(
