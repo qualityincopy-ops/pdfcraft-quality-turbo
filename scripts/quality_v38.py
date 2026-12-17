@@ -81,7 +81,9 @@ fn memory_document(bytes: &[u8]) -> windows::core::Result<PdfDocument> {
 
 fn load_bytes(bytes: &[u8], path: &Path) -> Result<PdfDocument, WinPdfPrinterError> {
     use std::io::Write;
-    if bytes.len() <= 64 << 20 && std::env::var_os("PDFCRAFT_FILE_STREAM").is_none()
+    let budget_mb = std::env::var("PDFCRAFT_TURBO_WORK_MB").ok().and_then(|s| s.parse::<usize>().ok()).unwrap_or(6144).clamp(256, 10240);
+    let memory_limit = (budget_mb.saturating_mul(1 << 20) / 4).min(1024 << 20);
+    if bytes.len() <= memory_limit && std::env::var_os("PDFCRAFT_FILE_STREAM").is_none()
     {
         if let Ok(doc) = memory_document(bytes) { return Ok(doc); }
     }
