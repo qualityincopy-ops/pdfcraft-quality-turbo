@@ -8,6 +8,6 @@ pub(crate) fn workers(pages: usize, estimated_bytes: usize) -> usize {
 }
 
 pub(crate) fn work_budget() -> usize {
-    let mib = std::env::var("PDFCRAFT_TURBO_WORK_MB").ok().and_then(|v| v.parse::<usize>().ok()).unwrap_or(6144).clamp(256, 8192);
+    let mib = std::env::var("PDFCRAFT_TURBO_WORK_MB").ok().and_then(|v| v.parse::<usize>().ok()).unwrap_or(6144).clamp(256, 10240);
     mib.saturating_mul(1 << 20)
 }
