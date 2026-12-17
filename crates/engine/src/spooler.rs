@@ -789,6 +789,44 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn quality_v41_dib_nonblank_different_pages() {
+        // Distinct colored rectangles in the center of 5 Letter pages, safely
+        // inside the printable area. Inspect the actual virtual spooler PDF after direct DIB output,
+        // rather than trusting a successful StartDoc/EndDoc return.
+        let source = pdf_of(|doc| (0..5).map(|i| {
+            let content: &[u8] = if i % 2 == 0 { b"1 0 0 rg 200 300 212 192 re f 0 g 60 600 100 80 re f" }
+                else { b"0 0 1 rg 200 300 212 192 re f 0 g 60 600 100 80 re f" };
+            page(doc, Dict::new(), content)
+        }).collect());
+        let dir = std::env::temp_dir().join(format!("pdfcraft-v41-dib-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let input = dir.join("input.pdf");
+        let output = dir.join("output.pdf");
+        let _ = std::fs::remove_file(&output);
+        std::fs::write(&input, source).unwrap();
+        crate::print::spool::quality_dib_probe(&input, &output).unwrap();
+        let out = Arc::new(std::fs::read(&output).unwrap());
+        let mut renderer = PageRenderer::new(out, RenderConfig::default());
+        assert_eq!(renderer.page_count(), 5);
+        for page in 0..5 {
+            let r = renderer.render(RenderRequest { page, scale: 1.0, tag: PRINT_TAG, ..Default::default() });
+            assert!(r.error.is_none(), "{:?}", r.error);
+            let i = ((r.height / 2 * r.width + r.width / 2) * 4) as usize;
+            let pixel = &r.rgba[i..i+4];
+            let channel = if page % 2 == 0 { 0 } else { 2 };
+            assert!(pixel[channel] > 180 && pixel[1] < 100 && pixel[2-channel] < 100, "{pixel:?}");
+            let x = r.width * 110 / 612;
+            let y = r.height * 152 / 792;
+            let top = ((y * r.width + x) * 4) as usize;
+            let bottom = (((r.height-1-y) * r.width + x)*4) as usize;
+            assert!(r.rgba[top..top+3].iter().all(|&v| v < 80), "top mark missing");
+            assert!(r.rgba[bottom..bottom+3].iter().all(|&v| v > 220), "page upside down or duplicated mark");
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     #[test]
     fn progressive_stops_on_repetition_or_early_driver_exit() {
         let source = Arc::new(pdf_of(|doc| (0..5).map(|_| soft_masked_page(doc)).collect()));
