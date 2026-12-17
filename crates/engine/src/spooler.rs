@@ -756,7 +756,9 @@ mod tests {
     #[test]
     fn quality_v39_gdi_prints_nonblank_pages_in_order() {
         assert!(crate::print::spool::konica_direct("KONICA MINOLTA 558e"));
-        assert!(!crate::print::spool::konica_direct("Epson WF-C5710"));
+        assert!(crate::print::spool::konica_direct("Epson WF-C5710"));
+        assert!(crate::print::spool::konica_direct("EPSON WF-C5890 (FUNDO)"));
+        assert!(!crate::print::spool::konica_direct("Microsoft Print to PDF"));
         assert!(!crate::print::spool::konica_direct("KONICA MINOLTA C368"));
         // Distinct colored rectangles in the center of 113 Letter pages, safely
         // inside the printable area. Inspect the actual virtual spooler PDF,
