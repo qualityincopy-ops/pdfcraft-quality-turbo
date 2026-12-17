@@ -15,7 +15,7 @@ static class Turbo {
         Memory m = new Memory();
         m.Length = (uint)Marshal.SizeOf(typeof(Memory));
         if (!GlobalMemoryStatusEx(ref m)) return 2048;
-        return Math.Min(8192L, Math.Max(256L, (long)(m.Available >> 20) - 2048L));
+        return Math.Min(10240L, Math.Max(256L, (long)(m.Available >> 20) - 2048L));
     }
     [STAThread]
     static int Main(string[] args) {
@@ -35,13 +35,13 @@ static class Turbo {
             start.UseShellExecute = false;
             start.WorkingDirectory = Environment.CurrentDirectory;
             start.EnvironmentVariables["PDFCRAFT_TURBO_WORK_MB"] = Budget().ToString(System.Globalization.CultureInfo.InvariantCulture);
-            start.EnvironmentVariables["PDFCRAFT_TURBO_THREADS"] = "4";
+            start.EnvironmentVariables["PDFCRAFT_TURBO_THREADS"] = Environment.ProcessorCount.ToString(System.Globalization.CultureInfo.InvariantCulture);
             using (Process p = Process.Start(start)) {
                 if (p == null) throw new InvalidOperationException("O Windows não abriu o PdfCraft.");
             }
             return 0;
         } catch (Exception ex) {
-            MessageBox.Show(ex.Message, "PdfCraft Turbo V38", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            MessageBox.Show(ex.Message, "PdfCraft Ultra Turbo V40", MessageBoxButtons.OK, MessageBoxIcon.Error);
             return 1;
         }
     }
