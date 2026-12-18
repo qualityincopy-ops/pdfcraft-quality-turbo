@@ -11,6 +11,15 @@ pub use craft_print::rgb;
 #[cfg(any(windows, test))]
 mod windows_duplex;
 
+#[cfg(windows)]
+mod native_558e;
+
+/// Use the physically verified route for the shop's monochrome 558e only.
+#[cfg(windows)]
+pub fn native_558e_name(queue: &str) -> bool {
+    queue.to_ascii_lowercase().contains("558e")
+}
+
 /// Windows: the in-box DLLs printing draws and describes jobs with. The executables delay-load
 /// them (`apps/pdfcraft{,-cli}/build.rs`, and `build.rs` for this crate's tests: the same list)
 /// so a Windows installation without them still starts (#2630); a call into a missing
@@ -438,6 +447,10 @@ fn spooled(job: &Job) -> Job {
 
 /// Submit a PDF to the system print spooler for the configured `job`.
 pub fn submit(pdf: &[u8], job: &Job) -> Result<String, crate::PrintError> {
+    #[cfg(windows)]
+    if job.printer.as_deref().is_some_and(native_558e_name) {
+        return native_558e::submit(pdf, job, &mut |_, _| {});
+    }
     if let Some(dll) = missing_print_dll() {
         return Err(unavailable(dll));
     }
@@ -473,6 +486,10 @@ pub fn protect_fonts(input: std::sync::Arc<Vec<u8>>) -> std::sync::Arc<Vec<u8>> 
 
 /// The caller can supply image-only or already font-protected output.
 pub fn submit_prepared_with_progress(pdf: &[u8], job: &Job, rasterized: bool, progress: &mut dyn FnMut(usize, usize)) -> Result<String, crate::PrintError> {
+    #[cfg(windows)]
+    if job.printer.as_deref().is_some_and(native_558e_name) {
+        return native_558e::submit(pdf, job, progress);
+    }
     if let Some(dll) = missing_print_dll() {
         return Err(unavailable(dll));
     }
