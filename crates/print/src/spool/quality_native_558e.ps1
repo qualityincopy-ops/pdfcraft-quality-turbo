@@ -27,52 +27,39 @@ using System.Drawing;
 using System.Drawing.Imaging;
 using System.Drawing.Drawing2D;
 using System.Drawing.Printing;
-using System.Runtime.InteropServices;
 public static class QNativePrint {
- [DllImport("kernel32.dll", SetLastError=true)] static extern IntPtr GlobalAlloc(uint flags, UIntPtr size);
- [DllImport("kernel32.dll")] static extern IntPtr GlobalLock(IntPtr h);
- [DllImport("kernel32.dll")] static extern bool GlobalUnlock(IntPtr h);
- [DllImport("kernel32.dll")] static extern IntPtr GlobalFree(IntPtr h);
  public static Bitmap Opaque(Bitmap src) {
   Bitmap dst=new Bitmap(src.Width,src.Height,PixelFormat.Format24bppRgb);
-  using(Graphics g=Graphics.FromImage(dst)) { g.Clear(Color.White); g.DrawImageUnscaled(src,0,0); }
+  using(Graphics g=Graphics.FromImage(dst)) {
+   g.Clear(Color.White);
+   g.DrawImageUnscaled(src,0,0);
+  }
   return dst;
  }
- static void Profile(PrintDocument d,byte[] data) {
-  if(data.Length==0) return;
-  if(data.Length<220 || BitConverter.ToUInt16(data,68)+BitConverter.ToUInt16(data,70)!=data.Length)
-   throw new Exception("DEVMODE invalido");
-  IntPtr h=GlobalAlloc(2,(UIntPtr)(uint)data.Length);
-  if(h==IntPtr.Zero) throw new Exception("GlobalAlloc DEVMODE");
-  try {
-   IntPtr p=GlobalLock(h);
-   if(p==IntPtr.Zero) throw new Exception("GlobalLock DEVMODE");
-   try { Marshal.Copy(data,0,p,data.Length); } finally { GlobalUnlock(h); }
-   d.PrinterSettings.SetHdevmode(h);
-   d.DefaultPageSettings.SetHdevmode(h);
-  } finally { GlobalFree(h); }
+ public static int Ink(Bitmap bmp) {
+  int n=0;
+  int dx=Math.Max(1,bmp.Width/160), dy=Math.Max(1,bmp.Height/160);
+  for(int y=0;y<bmp.Height;y+=dy) for(int x=0;x<bmp.Width;x+=dx) {
+   Color c=bmp.GetPixel(x,y); if(c.R<245 || c.G<245 || c.B<245) n++;
+  }
+  return n;
  }
- public static void Print(string queue,string title,int copies,bool collate,string duplex,bool exact,
-   byte[] profile,int total,Func<int,SizeF> getSize,Func<int,int,Bitmap> render,string output) {
+ // Same PrintDocument, opaque bitmap, A4 setup, 600 dpi and DrawImage as the successful BAT.
+ public static void Print(Bitmap first,string queue,string title,int copies,bool collate,string duplex,
+  int total,Func<int,SizeF> size,Func<int,Bitmap> render,float paperW,float paperH,string orientation,string output) {
   using(PrintDocument d=new PrintDocument()) {
    d.PrinterSettings.PrinterName=queue;
    if(!d.PrinterSettings.IsValid) throw new Exception("Fila invalida.");
-   Profile(d,profile);
    if(copies>1 && copies>d.PrinterSettings.MaximumCopies) throw new Exception("Copias excedem limite do driver.");
    d.PrinterSettings.Copies=(short)copies;
-   d.PrinterSettings.Collate=collate;
-   if(duplex!="default") {
-    if(!d.PrinterSettings.CanDuplex && duplex!="off") throw new Exception("Driver sem duplex.");
-    if(d.PrinterSettings.CanDuplex) d.PrinterSettings.Duplex=duplex=="long"?Duplex.Vertical:duplex=="short"?Duplex.Horizontal:Duplex.Simplex;
-   }
+   d.PrinterSettings.Collate=copies>1 && collate;
+   if(!d.PrinterSettings.CanDuplex && duplex!="off" && duplex!="default") throw new Exception("Driver sem duplex.");
+   if(d.PrinterSettings.CanDuplex) d.PrinterSettings.Duplex=duplex=="long"?Duplex.Vertical:duplex=="short"?Duplex.Horizontal:Duplex.Simplex;
    d.DocumentName=title;
    d.PrintController=new StandardPrintController();
    d.OriginAtMargins=false;
    d.DefaultPageSettings.Color=false;
-   int dpi=600;
-   PrinterResolution selected=d.DefaultPageSettings.PrinterResolution;
-   if(selected.X>600 && selected.Y>600) dpi=Math.Min(selected.X,selected.Y);
-   else foreach(PrinterResolution r in d.PrinterSettings.PrinterResolutions) {
+   foreach(PrinterResolution r in d.PrinterSettings.PrinterResolutions) {
     if(r.X==600 && r.Y==600) { d.DefaultPageSettings.PrinterResolution=r; break; }
    }
    if(!String.IsNullOrEmpty(output)) {
@@ -81,48 +68,51 @@ public static class QNativePrint {
    }
    PrinterSettings.PaperSizeCollection papers=d.PrinterSettings.PaperSizes;
    int index=0;
-   SizeF size=getSize(0);
-   Action<PageSettings> setup=ps=>{
-    ps.Landscape=size.Width>size.Height;
+   Action<PageSettings,int> setup=(ps,i)=>{
+    SizeF sz=size(i);
+    ps.Landscape=orientation=="landscape" || (orientation!="portrait" && sz.Width>sz.Height);
     ps.Color=false;
-    double sw=Math.Min(size.Width,size.Height)*100.0/96.0, sh=Math.Max(size.Width,size.Height)*100.0/96.0;
-    foreach(PaperSize p in papers) {
-     if(Math.Abs(Math.Min(p.Width,p.Height)-sw)<=3 && Math.Abs(Math.Max(p.Width,p.Height)-sh)<=3) {
-      ps.PaperSize=p; break;
-     }
+    double sw=paperW>0?Math.Min(paperW,paperH):Math.Min(sz.Width,sz.Height)*100.0/96.0;
+    double sh=paperH>0?Math.Max(paperW,paperH):Math.Max(sz.Width,sz.Height)*100.0/96.0;
+    // Exact A4 selection used by the proven BAT, then match other requested sizes.
+    if(Math.Abs(sw-827)<=4 && Math.Abs(sh-1169)<=4) {
+     foreach(PaperSize p in papers) if(p.Kind==PaperKind.A4){ps.PaperSize=p;return;}
     }
+    foreach(PaperSize p in papers) {
+     if(Math.Abs(Math.Min(p.Width,p.Height)-sw)<=3 && Math.Abs(Math.Max(p.Width,p.Height)-sh)<=3) {ps.PaperSize=p;return;}
+    }
+    if(paperW>0) throw new Exception("Papel selecionado nao disponivel no driver.");
    };
-   setup(d.DefaultPageSettings);
-   Bitmap first=render(0,dpi);
-   try {
-    d.QueryPageSettings+=(sender,e)=>{ if(index!=0) size=getSize(index); setup(e.PageSettings); };
-    d.PrintPage+=(sender,e)=>{
-     Bitmap bmp=index==0?first:render(index,dpi);
-     try {
-      RectangleF area=e.PageSettings.PrintableArea;
-      float aw=area.Width,ah=area.Height;
-      if((e.PageSettings.Landscape && aw<ah)||(!e.PageSettings.Landscape && aw>ah)){float swap=aw;aw=ah;ah=swap;}
-      if(aw<=4||ah<=4) throw new Exception("Area imprimivel invalida.");
-      // As in the physically verified test, fit to the printable area. Exact retains
-      // physical size when the source fits; hardware margins may require shrinking.
-      const float guard=2f; aw-=2*guard; ah-=2*guard;
-      float scale=Math.Min(aw/bmp.Width,ah/bmp.Height);
-      if(exact) scale=Math.Min(scale,100f/dpi);
-      float w=bmp.Width*scale,h=bmp.Height*scale;
-      RectangleF dest=new RectangleF(guard+(aw-w)/2,guard+(ah-h)/2,w,h);
-      e.Graphics.PageUnit=GraphicsUnit.Display;
-      e.Graphics.InterpolationMode=InterpolationMode.HighQualityBicubic;
-      e.Graphics.PixelOffsetMode=PixelOffsetMode.HighQuality;
-      e.Graphics.DrawImage(bmp,dest,new RectangleF(0,0,bmp.Width,bmp.Height),GraphicsUnit.Pixel);
-      ++index; e.HasMorePages=index<total;
-      Console.WriteLine("PAGE "+index+" "+total);
-      Console.Out.Flush();
-     } finally { if(bmp!=first) bmp.Dispose(); else {first.Dispose();first=null;} }
-    };
-    d.Print();
-    if(index!=total) throw new Exception("Nem todas as paginas foram enviadas.");
-    Console.WriteLine("DONE "+index); Console.Out.Flush();
-   } finally { if(first!=null) first.Dispose(); }
+   setup(d.DefaultPageSettings,0);
+   // Set up subsequent sheets only. The first sheet uses exactly the proven default setup.
+   d.QueryPageSettings+=(sender,e)=>{ if(index>0) setup(e.PageSettings,index); };
+   d.PrintPage+=(sender,e)=>{
+    Bitmap bmp=index==0?first:render(index);
+    try {
+     // The following drawing operation is identical to the physically verified BAT.
+     RectangleF area=e.PageSettings.PrintableArea;
+     float aw=area.Width, ah=area.Height;
+     if(e.PageSettings.Landscape && aw<ah) { float tmp=aw; aw=ah; ah=tmp; }
+     if(!e.PageSettings.Landscape && aw>ah) { float tmp=aw; aw=ah; ah=tmp; }
+     if(aw<=0 || ah<=0) throw new Exception("Area imprimivel invalida.");
+     const float guard=2f; aw-=2*guard; ah-=2*guard;
+     float scale=Math.Min(aw/bmp.Width,ah/bmp.Height);
+     if(scale<=0) throw new Exception("Escala invalida.");
+     float w=bmp.Width*scale,h=bmp.Height*scale;
+     RectangleF dest=new RectangleF(guard+(aw-w)/2,guard+(ah-h)/2,w,h);
+     e.Graphics.PageUnit=GraphicsUnit.Display;
+     e.Graphics.InterpolationMode=InterpolationMode.HighQualityBicubic;
+     e.Graphics.PixelOffsetMode=PixelOffsetMode.HighQuality;
+     e.Graphics.DrawImage(bmp,dest,new RectangleF(0,0,bmp.Width,bmp.Height),GraphicsUnit.Pixel);
+     ++index;
+     e.HasMorePages=index<total;
+     Console.WriteLine("PAGE "+index+" "+total+" "+Ink(bmp));
+     Console.Out.Flush();
+    } finally {if(bmp!=first) bmp.Dispose();}
+   };
+   d.Print();
+   if(index!=total) throw new Exception("Nem todas as paginas foram enviadas.");
+   Console.WriteLine("DONE "+index); Console.Out.Flush();
   }
  }
 }
@@ -130,13 +120,25 @@ public static class QNativePrint {
 function Render-Page($doc,[int]$index,[int]$dpi) {
  $page=$null;$stream=$null;$net=$null;$raw=$null
  try {
-  $page=$doc.GetPage([uint32]$index);$size=$page.Size
-  if($size.Width -le 0 -or $size.Height -le 0){throw 'Geometria PDF invalida'}
-  $w=[Math]::Max(1,[Math]::Round($size.Width*$dpi/96.0))
-  $h=[Math]::Max(1,[Math]::Round($size.Height*$dpi/96.0))
-  if($w*$h -gt 180000000){throw 'Pagina excede limite de memoria na resolucao escolhida'}
+  $page=$doc.GetPage([uint32]$index)
+  $size=$page.Size; if($size.Width -le 0 -or $size.Height -le 0){throw 'Geometria PDF invalida'}
+  # Exactly the same A4 pixel target and proportional fit as the successful BAT.
+  $pw=4960.0; $ph=7014.0
+  if($script:paperW -gt 0 -and $script:paperH -gt 0) {
+   if([Math]::Abs($script:paperW-827) -gt 4 -or [Math]::Abs($script:paperH-1169) -gt 4){
+    $pw=$script:paperW*6.0;$ph=$script:paperH*6.0
+   }
+  } elseif([Math]::Abs([Math]::Min($size.Width,$size.Height)-793.7) -gt 4 -or [Math]::Abs([Math]::Max($size.Width,$size.Height)-1122.5) -gt 4){
+   $pw=[Math]::Min($size.Width,$size.Height)*600.0/96.0
+   $ph=[Math]::Max($size.Width,$size.Height)*600.0/96.0
+  }
+  if($size.Width -gt $size.Height){$swap=$pw;$pw=$ph;$ph=$swap}
+  $scale=[Math]::Min($pw/$size.Width,$ph/$size.Height)
   $opt=[Windows.Data.Pdf.PdfPageRenderOptions]::new()
-  $opt.DestinationWidth=[uint32]$w;$opt.DestinationHeight=[uint32]$h;$opt.IsIgnoringHighContrast=$true
+  $opt.DestinationWidth=[uint32][Math]::Max(1,[Math]::Round($size.Width*$scale))
+  $opt.DestinationHeight=[uint32][Math]::Max(1,[Math]::Round($size.Height*$scale))
+  if([double]$opt.DestinationWidth*$opt.DestinationHeight -gt 180000000){throw 'Pagina excede limite de memoria a 600 DPI'}
+  $opt.IsIgnoringHighContrast=$true
   $stream=[Windows.Storage.Streams.InMemoryRandomAccessStream]::new()
   Await-WinRt ($page.RenderToStreamAsync($stream,$opt)) $null 90000 | Out-Null
   $stream.Seek(0)
@@ -147,14 +149,14 @@ function Render-Page($doc,[int]$index,[int]$dpi) {
   if($raw){$raw.Dispose()};if($net){$net.Dispose()};if($stream){try{$stream.Dispose()}catch{}};if($page){$page.Dispose()}
  }
 }
-$tmp=$null
+$tmp=$null;$first=$null;$doc=$null;$file=$null
 try {
  $inputStream=[Console]::OpenStandardInput()
  $reader=[IO.BinaryReader]::new($inputStream)
- $length=$reader.ReadInt32()
- if($length -lt 0 -or $length -gt 1048576){throw 'Perfil invalido'}
- $profile=$reader.ReadBytes($length)
- if($profile.Length -ne $length){throw 'Perfil incompleto'}
+ $count=$reader.ReadInt32()
+ if($count -lt 0 -or $count -gt 1000000){throw 'Selecao invalida'}
+ $pages=[int[]]::new($count)
+ for($i=0;$i -lt $count;$i++){$pages[$i]=$reader.ReadInt32()}
  $tmp=[IO.Path]::Combine([IO.Path]::GetTempPath(),[Guid]::NewGuid().ToString()+".pdf")
  $fileStream=[IO.File]::Open($tmp,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::None)
  try {$inputStream.CopyTo($fileStream)} finally {$fileStream.Dispose();$reader.Dispose()}
@@ -162,12 +164,22 @@ try {
  $file=Await-WinRt ([Windows.Storage.StorageFile]::GetFileFromPathAsync($tmp)) ([Windows.Storage.StorageFile])
  $doc=Await-WinRt ([Windows.Data.Pdf.PdfDocument]::LoadFromFileAsync($file)) ([Windows.Data.Pdf.PdfDocument])
  if($doc.PageCount -lt 1){throw 'PDF sem paginas'}
+ if($count -eq 0){$pages=[int[]](0..([int]$doc.PageCount-1))}
+ foreach($p in $pages){if($p -lt 0 -or $p -ge $doc.PageCount){throw 'Pagina fora do PDF'}}
+ $script:paperW=[float]::Parse($env:Q43_PAPER_W,[Globalization.CultureInfo]::InvariantCulture)
+ $script:paperH=[float]::Parse($env:Q43_PAPER_H,[Globalization.CultureInfo]::InvariantCulture)
  $getSize=[Func[int,System.Drawing.SizeF]]{
-  param($i) $p=$doc.GetPage([uint32]$i)
+  param($i) $p=$doc.GetPage([uint32]$pages[$i])
   try {return [System.Drawing.SizeF]::new($p.Size.Width,$p.Size.Height)} finally {$p.Dispose()}
  }
- $render=[Func[int,int,System.Drawing.Bitmap]]{param($i,$dpi) Render-Page $doc $i $dpi}
- [QNativePrint]::Print($env:Q42_QUEUE,$env:Q42_TITLE,[int]$env:Q42_COPIES,($env:Q42_COLLATE -eq '1'),
-  $env:Q42_DUPLEX,($env:Q42_EXACT -eq '1'),$profile,[int]$doc.PageCount,$getSize,$render,$env:Q42_TEST_OUTPUT)
+ $render=[Func[int,System.Drawing.Bitmap]]{param($i) Render-Page $doc $pages[$i] 600}
+ # Render BEFORE creating the PrintDocument, as in the successful test.
+ $first=Render-Page $doc $pages[0] 600
+ [Console]::WriteLine("START "+$pages.Length+" "+$first.Width+"x"+$first.Height+" ink="+[QNativePrint]::Ink($first))
+ [QNativePrint]::Print($first,$env:Q42_QUEUE,$env:Q42_TITLE,[int]$env:Q42_COPIES,($env:Q42_COLLATE -eq '1'),
+  $env:Q42_DUPLEX,$pages.Length,$getSize,$render,$script:paperW,$script:paperH,$env:Q43_ORIENTATION,$env:Q42_TEST_OUTPUT)
 } catch { [Console]::Error.WriteLine($_.Exception.GetBaseException().Message);exit 1 }
-finally {if($tmp){Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue}}
+finally {
+ if($first){$first.Dispose()};$doc=$null;$file=$null
+ if($tmp){[GC]::Collect();[GC]::WaitForPendingFinalizers();Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue}
+}
