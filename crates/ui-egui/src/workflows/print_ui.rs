@@ -711,7 +711,7 @@ impl PdfCraftApp {
                 #[cfg(windows)]
                 let _scope = spool::begin_print(queued_at.elapsed());
                 #[cfg(windows)]
-                let direct = spooler.is_none() && job.printer.as_deref().is_some_and(spool::konica_direct);
+                let direct = spooler.is_none() && job.printer.as_deref().is_some_and(|name| spool::native_558e_name(name) || spool::konica_direct(name));
                 #[cfg(not(windows))]
                 let direct = false;
                 let flatten = !direct && !rasterized && job.printer.as_deref().is_some_and(spool::gdi_driver);
@@ -780,7 +780,7 @@ impl PdfCraftApp {
                 log::info!("Quality Turbo: spool submission={}ms, total={}ms, ok={}", send_started.elapsed().as_millis(),
                     queued_at.elapsed().as_millis(), result.is_ok());
                 result.map(|msg| match first_page {
-                    Some(first) => format!("{msg} · V41 · 1ª página aceita em {first:.1} s · envio em {:.1} s", queued_at.elapsed().as_secs_f64()),
+                    Some(first) => format!("{msg} · V42 · 1ª página processada em {first:.1} s · envio em {:.1} s", queued_at.elapsed().as_secs_f64()),
                     None => msg,
                 })
             })
