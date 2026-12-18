@@ -656,7 +656,32 @@ impl PdfCraftApp {
         // `settings` words its errors for the person already.
         let settings = self.print_draft.settings(doc.info.pages.len(), &labels)?;
         let name = doc.name.clone();
-        let bytes = self.session.print_pdf(id, &settings).map_err(|e| e.to_string())?;
+        // Ordinary Fit printing on the 558e must use the source PDF itself, exactly
+        // as the successful standalone BAT did. Do not bypass permissions, edits,
+        // interactive forms, layer state, or print-only composition.
+        #[cfg(windows)]
+        let native = if self.spooler.is_none()
+            && self.print_draft.printer.as_deref().is_some_and(spool::native_558e_name)
+            && doc.allows_printing() && doc.permissions().is_none_or(|p| p.print_high_quality())
+            && !doc.info.encrypted && !doc.dirty && doc.form.is_empty()
+            && doc.info.layers.is_empty() && doc.signatures.is_empty()
+            && (Arc::ptr_eq(&doc.bytes, &doc.display) || doc.bytes.as_slice() == doc.display.as_slice())
+            && settings.layout == Layout::Size(SizeMode::Fit)
+            && settings.content == Content::DocumentAndMarkups
+            && settings.area.is_none()
+            && settings.raster.as_ref().is_none_or(|r| r.dpi == 600.0 && r.colour.is_none())
+        {
+            let orient = match settings.orientation { Orientation::Auto => "auto", Orientation::Portrait => "portrait", Orientation::Landscape => "landscape" };
+            Some((settings.pages.clone(), settings.paper, orient))
+        } else { None };
+        #[cfg(not(windows))]
+        let native: Option<(Vec<usize>, (f64,f64), &'static str)> = None;
+        let bytes = if native.is_some() {
+            log::info!("V43: PDF original, sem composicao");
+            doc.bytes.as_ref().clone()
+        } else {
+            self.session.print_pdf(id, &settings).map_err(|e| e.to_string())?
+        };
         log::info!("Quality Turbo: compose={}ms, bytes={}", turbo_started.elapsed().as_millis(), bytes.len());
         let to_printer = self.print_draft.printer.is_some();
         let sent = match self.print_draft.printer.clone() {
@@ -677,7 +702,7 @@ impl PdfCraftApp {
                 if let Ok(sheets) = print::layout(&sizes, &settings) {
                     print::add_cups_orientation(&mut job.options, &sheets);
                 }
-                self.send_to_printer(printer, bytes, job, settings.raster.is_some(), turbo_started)
+                self.send_to_printer(printer, bytes, job, settings.raster.is_some(), turbo_started, native)
             }
             None => self.save_print_pdf(&name, bytes),
         }?;
@@ -693,7 +718,7 @@ impl PdfCraftApp {
     /// the progress card counts the sheets as they reach the spooler, and the spooler's answer
     /// arrives as a notice.
     #[cfg(not(target_arch = "wasm32"))]
-    fn send_to_printer(&mut self, printer: String, bytes: Vec<u8>, mut job: spool::Job, rasterized: bool, queued_at: web_time::Instant) -> Result<PrintStart, String> {
+    fn send_to_printer(&mut self, printer: String, bytes: Vec<u8>, mut job: spool::Job, rasterized: bool, queued_at: web_time::Instant, _native: Option<(Vec<usize>, (f64,f64), &'static str)>) -> Result<PrintStart, String> {
         let ticket = self.print_tasks.next_ticket;
         self.print_tasks.next_ticket = ticket.wrapping_add(1);
         let count = Arc::new(super::job_count::JobCount::default());
@@ -775,12 +800,17 @@ impl PdfCraftApp {
                     Some(submit) => submit(&bytes, &job),
                     #[cfg(windows)]
                     None if progressive => pdfcraft_engine::spooler::submit_progressive(bytes, &job, &mut report),
+                    #[cfg(windows)]
+                    None if _native.is_some() => {
+                        let (pages, paper, orient) = _native.as_ref().ok_or_else(|| "Selecao nativa ausente".to_string())?;
+                        spool::submit_native_original(&bytes, &job, pages, *paper, orient, &mut report).map_err(|e| e.to_string())
+                    },
                     None => spool::submit_prepared_with_progress(&bytes, &job, rasterized || protected || direct, &mut report).map_err(|e| e.to_string()),
                 };
                 log::info!("Quality Turbo: spool submission={}ms, total={}ms, ok={}", send_started.elapsed().as_millis(),
                     queued_at.elapsed().as_millis(), result.is_ok());
                 result.map(|msg| match first_page {
-                    Some(first) => format!("{msg} · V42 · 1ª página processada em {first:.1} s · envio em {:.1} s", queued_at.elapsed().as_secs_f64()),
+                    Some(first) => format!("{msg} · V43 · 1ª página processada em {first:.1} s · envio em {:.1} s", queued_at.elapsed().as_secs_f64()),
                     None => msg,
                 })
             })
@@ -793,7 +823,7 @@ impl PdfCraftApp {
 
     /// A browser has no spooler: `submit` answers at once.
     #[cfg(target_arch = "wasm32")]
-    fn send_to_printer(&mut self, printer: String, bytes: Vec<u8>, job: spool::Job, _rasterized: bool, _queued_at: web_time::Instant) -> Result<PrintStart, String> {
+    fn send_to_printer(&mut self, printer: String, bytes: Vec<u8>, job: spool::Job, _rasterized: bool, _queued_at: web_time::Instant, _native: Option<(Vec<usize>, (f64,f64), &'static str)>) -> Result<PrintStart, String> {
         let msg = spool::submit(&bytes, &job).map_err(|e| e.to_string())?;
         self.report_print_job(&printer, Ok(msg));
         Ok(PrintStart::Sent)
