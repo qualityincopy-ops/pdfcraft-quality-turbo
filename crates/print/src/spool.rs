@@ -20,6 +20,15 @@ pub fn native_558e_name(queue: &str) -> bool {
     queue.to_ascii_lowercase().contains("558e")
 }
 
+/// Native BAT route: selected source pages of the unchanged PDF, without any composition.
+#[cfg(windows)]
+pub fn submit_native_original(pdf: &[u8], job: &Job, pages: &[usize], paper: (f64,f64), orientation: &str, progress: &mut dyn FnMut(usize, usize)) -> Result<String, crate::PrintError> {
+    if !job.printer.as_deref().is_some_and(native_558e_name) || pages.is_empty() {
+        return Err(crate::PrintError::Spool("Selecao de impressao nativa invalida".into()));
+    }
+    native_558e::submit(pdf, job, Some(pages), Some(paper), orientation, progress)
+}
+
 /// Windows: the in-box DLLs printing draws and describes jobs with. The executables delay-load
 /// them (`apps/pdfcraft{,-cli}/build.rs`, and `build.rs` for this crate's tests: the same list)
 /// so a Windows installation without them still starts (#2630); a call into a missing
@@ -449,7 +458,7 @@ fn spooled(job: &Job) -> Job {
 pub fn submit(pdf: &[u8], job: &Job) -> Result<String, crate::PrintError> {
     #[cfg(windows)]
     if job.printer.as_deref().is_some_and(native_558e_name) {
-        return native_558e::submit(pdf, job, &mut |_, _| {});
+        return native_558e::submit(pdf, job, None, None, "auto", &mut |_, _| {});
     }
     if let Some(dll) = missing_print_dll() {
         return Err(unavailable(dll));
@@ -488,7 +497,7 @@ pub fn protect_fonts(input: std::sync::Arc<Vec<u8>>) -> std::sync::Arc<Vec<u8>> 
 pub fn submit_prepared_with_progress(pdf: &[u8], job: &Job, rasterized: bool, progress: &mut dyn FnMut(usize, usize)) -> Result<String, crate::PrintError> {
     #[cfg(windows)]
     if job.printer.as_deref().is_some_and(native_558e_name) {
-        return native_558e::submit(pdf, job, progress);
+        return native_558e::submit(pdf, job, None, None, "auto", progress);
     }
     if let Some(dll) = missing_print_dll() {
         return Err(unavailable(dll));
