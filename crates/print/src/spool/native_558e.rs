@@ -1,12 +1,12 @@
 //! The Windows PrintDocument route verified physically on the shop's 558e.
-use super::{Duplex, Job, Scaling};
+use super::{Duplex, Job};
 use crate::PrintError;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::os::windows::process::CommandExt;
 use std::process::{Command, Stdio};
 
 fn err(e: impl std::fmt::Display) -> PrintError {
-    PrintError::Spool(format!("Konica 558e V42: {e}"))
+    PrintError::Spool(format!("Konica 558e V43: {e}"))
 }
 // Windows PowerShell's -EncodedCommand is UTF-16LE Base64; no shell quoting or scripts on disk.
 fn encoded_command(script: &str) -> String {
@@ -22,13 +22,14 @@ fn encoded_command(script: &str) -> String {
     }
     result
 }
-pub(super) fn submit(pdf: &[u8], job: &Job, progress: &mut dyn FnMut(usize, usize)) -> Result<String, PrintError> {
+pub(super) fn submit(pdf: &[u8], job: &Job, selection: Option<&[usize]>, paper: Option<(f64,f64)>, orientation: &str, progress: &mut dyn FnMut(usize, usize)) -> Result<String, PrintError> {
     let queue = job.printer.as_deref().ok_or_else(|| err("fila nao selecionada"))?;
     let root = std::env::var_os("SystemRoot").ok_or_else(|| err("SystemRoot indisponivel"))?;
     let exe = std::path::PathBuf::from(root).join("System32/WindowsPowerShell/v1.0/powershell.exe");
-    let profile = job.driver_settings.as_ref().filter(|s| s.printer() == queue)
-        .map(super::quality_profile_bytes).unwrap_or_default();
-    if profile.len() > 1_048_576 { return Err(err("perfil muito grande")); }
+    // Never apply private DEVMODE here: the successful BAT used native defaults.
+    let pages = selection.unwrap_or(&[]);
+    if pages.len() > 1_000_000 || pages.iter().any(|&p| p > i32::MAX as usize) { return Err(err("selecao invalida")); }
+    let (pw, ph) = paper.map_or((0.0,0.0), |(w,h)| (w*100.0/72.0,h*100.0/72.0));
     let duplex = match job.duplex { None => "default", Some(Duplex::Off) => "off", Some(Duplex::LongEdge) => "long", Some(Duplex::ShortEdge) => "short" };
     let mut child = Command::new(exe)
         .args(["-NoProfile", "-NonInteractive", "-STA", "-EncodedCommand"])
@@ -37,13 +38,15 @@ pub(super) fn submit(pdf: &[u8], job: &Job, progress: &mut dyn FnMut(usize, usiz
         .env("Q42_QUEUE", queue).env("Q42_TITLE", &job.title)
         .env("Q42_COPIES", job.copies.clamp(1,999).to_string())
         .env("Q42_COLLATE", if job.collate {"1"} else {"0"})
-        .env("Q42_DUPLEX", duplex).env("Q42_EXACT", if job.scaling == Scaling::Exact {"1"} else {"0"})
+        .env("Q42_DUPLEX", duplex)
+        .env("Q43_PAPER_W", pw.to_string()).env("Q43_PAPER_H", ph.to_string())
+        .env("Q43_ORIENTATION", orientation)
         .env_remove("Q42_TEST_OUTPUT")
         .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(err)?;
     let mut stderr = child.stderr.take().expect("piped stderr");
     let reader = std::thread::spawn(move || { let mut out = Vec::new(); let _ = stderr.read_to_end(&mut out); out });
     let mut stdin = child.stdin.take().expect("piped stdin");
-    let written = stdin.write_all(&(profile.len() as u32).to_le_bytes()).and_then(|()| stdin.write_all(&profile)).and_then(|()| stdin.write_all(pdf));
+    let written = stdin.write_all(&(pages.len() as u32).to_le_bytes()).and_then(|()| { for &p in pages { stdin.write_all(&(p as u32).to_le_bytes())?; } Ok(()) }).and_then(|()| stdin.write_all(pdf));
     drop(stdin);
     let mut sent = 0;
     let mut total = 0;
@@ -51,7 +54,8 @@ pub(super) fn submit(pdf: &[u8], job: &Job, progress: &mut dyn FnMut(usize, usiz
     for line in BufReader::new(child.stdout.take().expect("piped stdout")).lines().map_while(Result::ok) {
         let parts: Vec<_> = line.split_whitespace().collect();
         match parts.as_slice() {
-            ["PAGE", n, t] => if let (Ok(n), Ok(t)) = (n.parse::<usize>(), t.parse::<usize>()) { sent=n; total=t; progress(n,t); },
+            ["PAGE", n, t, ink] => if let (Ok(n), Ok(t)) = (n.parse::<usize>(), t.parse::<usize>()) { sent=n; total=t; log::info!("V43 native bitmap {n}/{t}: amostras com tinta={ink}"); progress(n,t); },
+            ["START", ..] => log::info!("V43 native {line}"),
             ["DONE", n] => { done = n.parse::<usize>().ok() == Some(sent); },
             _ => {}
         }
@@ -61,5 +65,5 @@ pub(super) fn submit(pdf: &[u8], job: &Job, progress: &mut dyn FnMut(usize, usiz
     if !status.success() || written.is_err() || !done || sent == 0 || sent != total {
         return Err(err(format!("envio incompleto ({sent}/{total}); verifique a fila antes de repetir. {}", String::from_utf8_lossy(&diagnostic).trim())));
     }
-    Ok(format!("{sent} folha(s) enviada(s) ao spool pelo Windows (nativo 558e)"))
+    Ok(format!("{sent} folha(s) enviada(s) ao spool pelo Windows (V43 BAT nativo 558e)"))
 }
