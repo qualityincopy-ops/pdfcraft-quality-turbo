@@ -655,6 +655,18 @@ impl PdfCraftApp {
         let labels: Vec<String> = doc.info.pages.iter().map(|p| p.label.clone()).collect();
         // `settings` words its errors for the person already.
         let settings = self.print_draft.settings(doc.info.pages.len(), &labels)?;
+        #[cfg(windows)]
+        let settings = {
+            let mut settings = settings;
+            if self.spooler.is_none()
+                && self.print_draft.printer.as_deref().is_some_and(spool::native_558e_name)
+                && doc.allows_printing() && doc.permissions().is_none_or(|p| p.print_high_quality())
+            {
+                // The BAT engine renders directly at 600 DPI. Avoid rasterizing the PDF twice.
+                settings.raster = None;
+            }
+            settings
+        };
         let name = doc.name.clone();
         // Ordinary Fit printing on the 558e must use the source PDF itself, exactly
         // as the successful standalone BAT did. Do not bypass permissions, edits,
@@ -669,7 +681,8 @@ impl PdfCraftApp {
             && settings.layout == Layout::Size(SizeMode::Fit)
             && settings.content == Content::DocumentAndMarkups
             && settings.area.is_none()
-            && settings.raster.as_ref().is_none_or(|r| r.dpi == 600.0 && r.colour.is_none())
+            && settings.crops.is_empty()
+            && settings.raster.is_none()
         {
             let orient = match settings.orientation { Orientation::Auto => "auto", Orientation::Portrait => "portrait", Orientation::Landscape => "landscape" };
             Some((settings.pages.clone(), settings.paper, orient))
@@ -677,9 +690,10 @@ impl PdfCraftApp {
         #[cfg(not(windows))]
         let native: Option<(Vec<usize>, (f64,f64), &'static str)> = None;
         let bytes = if native.is_some() {
-            log::info!("V44: PDF original, sem composicao");
+            log::info!("V45: PDF original, sem composicao");
             doc.bytes.as_ref().clone()
         } else {
+            log::info!("V45: compondo PDF para preservar edicoes, layout ou permissoes");
             self.session.print_pdf(id, &settings).map_err(|e| e.to_string())?
         };
         log::info!("Quality Turbo: compose={}ms, bytes={}", turbo_started.elapsed().as_millis(), bytes.len());
@@ -810,7 +824,7 @@ impl PdfCraftApp {
                 log::info!("Quality Turbo: spool submission={}ms, total={}ms, ok={}", send_started.elapsed().as_millis(),
                     queued_at.elapsed().as_millis(), result.is_ok());
                 result.map(|msg| match first_page {
-                    Some(first) => format!("{msg} · V44 · 1ª página processada em {first:.1} s · envio em {:.1} s", queued_at.elapsed().as_secs_f64()),
+                    Some(first) => format!("{msg} · V45 · 1ª página processada em {first:.1} s · envio em {:.1} s", queued_at.elapsed().as_secs_f64()),
                     None => msg,
                 })
             })

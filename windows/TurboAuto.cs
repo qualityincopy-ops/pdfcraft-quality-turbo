@@ -36,12 +36,14 @@ static class Turbo {
             start.WorkingDirectory = Environment.CurrentDirectory;
             start.EnvironmentVariables["PDFCRAFT_TURBO_WORK_MB"] = Budget().ToString(System.Globalization.CultureInfo.InvariantCulture);
             start.EnvironmentVariables["PDFCRAFT_TURBO_THREADS"] = Environment.ProcessorCount.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            if (String.IsNullOrEmpty(Environment.GetEnvironmentVariable("RUST_LOG")))
+                start.EnvironmentVariables["RUST_LOG"] = "info";
             using (Process p = Process.Start(start)) {
                 if (p == null) throw new InvalidOperationException("O Windows não abriu o PdfCraft.");
             }
             return 0;
         } catch (Exception ex) {
-            MessageBox.Show(ex.Message, "PdfCraft Ultra Turbo V44", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            MessageBox.Show(ex.Message, "PdfCraft Ultra Turbo V45", MessageBoxButtons.OK, MessageBoxIcon.Error);
             return 1;
         }
     }

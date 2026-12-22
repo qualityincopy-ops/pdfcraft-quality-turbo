@@ -1,8 +1,8 @@
-name: Quality Ultra Turbo V44 Windows x64
+name: Quality Ultra Turbo V45 Windows x64
 on:
   workflow_dispatch:
   push:
-    branches: [quality-v44-konica-bat-exato]
+    branches: [quality-v45-konica-bat-unico]
     paths:
       - '.github/workflows/quality-turbo.yml'
       - 'crates/ui-egui/src/workflows/print_ui.rs'
@@ -14,10 +14,10 @@ on:
       - 'crates/engine/src/spooler/progressive.rs'
       - 'crates/print/src/spool.rs'
       - 'crates/print/src/spool/native_558e.rs'
-      - 'crates/print/src/spool/quality_native_558e.ps1'
-      - 'scripts/quality_v43_test.py'
-      - 'scripts/quality_v44_test.py'
-      - 'crates/print/src/spool/quality_native_558e_exact.ps1'
+      - 'apps/pdfcraft/src/main.rs'
+      - 'apps/pdfcraft/src/single_instance.rs'
+      - 'scripts/quality_v45_test.py'
+      - 'crates/print/src/spool/quality_native_558e_v45.ps1'
 permissions:
   contents: read
 jobs:
@@ -78,9 +78,9 @@ jobs:
           if (!$dll) { throw "verified PDFium DLL missing" }
           $dll.DirectoryName >> $env:GITHUB_PATH
       - name: Verify native 558e renderer and virtual spool when available
-        run: python scripts/quality_v44_test.py
-      - name: Test the compiled Rust bridge for the exact BAT path
-        run: cargo test --locked -p pdfcraft-print quality_v44_exact_bat_ -- --nocapture
+        run: python scripts/quality_v45_test.py
+      - name: Test the compiled Rust bridge for the unified BAT path
+        run: cargo test --locked -p pdfcraft-print quality_v45_bat_ -- --nocapture
       - name: Verify 113 in-memory GDI sheets contain actual page colors and arrive in order
         run: cargo test --locked -p pdfcraft-engine quality_v39_gdi_prints_nonblank_pages_in_order -- --nocapture
       - name: Verify direct DIB pages and order
@@ -113,7 +113,7 @@ jobs:
         run: cargo test --locked -p pdfcraft-ui-egui --lib quality_v14_native_settings_reach_job_only_for_selected_printer
       - name: Build release
         run: cargo build --locked --release -p pdfcraft
-      - name: Assemble V44
+      - name: Assemble V45
         shell: pwsh
         run: |
           $dll = Get-ChildItem target/release/build -Recurse -Filter pdfium.dll | Where-Object { Test-Path (Join-Path $_.DirectoryName ".sigstore-verified") } | Select-Object -First 1
@@ -124,7 +124,7 @@ jobs:
           }
       - uses: actions/upload-artifact@v4
         with:
-          name: PdfCraft-Quality-Ultra-Turbo-V44-Windows-x64
+          name: PdfCraft-Quality-Ultra-Turbo-V45-Windows-x64
           path: |
             target/release/pdfcraft.exe
             target/release/pdfium.dll
@@ -137,6 +137,7 @@ jobs:
             QUALITY-TURBO-V10.md
             QUALITY-TURBO-V11.md
             QUALITY-TURBO-V12.md
+            QUALITY-TURBO-V45.md
             Quality-Turbo.ps1
             Iniciar-Turbo.cmd
           if-no-files-found: error
