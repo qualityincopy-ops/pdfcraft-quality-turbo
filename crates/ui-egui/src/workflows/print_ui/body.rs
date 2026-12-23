@@ -192,16 +192,16 @@ pub(super) fn document_section(name: &str) -> PrintSection {
 }
 
 fn content_row(d: &PrintDraft) -> Param {
-    let opts = options(
-        &CONTENT,
-        vec![
-            (Content::Document, lbl(tl!("Document"))),
-            (Content::DocumentAndMarkups, lbl(tl!("Document and markups"))),
-            (Content::DocumentAndStamps, lbl(tl!("Document and stamps"))),
-            (Content::FormFieldsOnly, lbl(tl!("Form fields only"))),
-        ],
-    );
-    choice("content", lbl(tl!("Comments & Forms")), opts, id_of(&CONTENT, d.content))
+    let mut entries = vec![
+        (Content::Document, lbl(tl!("Document"))),
+        (Content::DocumentAndMarkups, lbl(tl!("Document and markups"))),
+        (Content::DocumentAndStamps, lbl(tl!("Document and stamps"))),
+    ];
+    if !d.quality_558e() {
+        entries.push((Content::FormFieldsOnly, lbl(tl!("Form fields only"))));
+    }
+    let opts = options(&CONTENT, entries);
+    choice("content", lbl(tl!("Comments & Forms")), opts, id_of(&CONTENT, d.effective_content()))
 }
 
 fn paper_section(d: &PrintDraft, sizes: &[(f64, f64)], units: Unit, no_printers: bool) -> PrintSection {
@@ -483,7 +483,7 @@ pub(super) fn fields_from_draft(d: &PrintDraft) -> DialogFields {
     f.set("label_flip", d.label_flip);
     f.set("orientation", id_of(&ORIENTATION, d.orientation));
     f.set("quality_preset", if d.quality_preset.is_empty() { "none" } else { &d.quality_preset });
-    f.set("content", id_of(&CONTENT, d.content));
+    f.set("content", id_of(&CONTENT, d.effective_content()));
     f.set("as_image", d.as_image);
     f.set("dpi", (d.dpi.round() as u32).to_string());
     f.set("paper", d.paper_name());
@@ -647,6 +647,7 @@ pub(super) fn draft_from_fields(d: &mut PrintDraft, f: &DialogFields, edited: &[
     {
         d.content = v;
     }
+    d.content = d.effective_content();
     if on("as_image")
         && let Some(v) = f.bool("as_image")
     {
