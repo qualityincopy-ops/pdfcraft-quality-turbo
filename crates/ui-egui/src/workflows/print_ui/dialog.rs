@@ -125,6 +125,7 @@ impl PdfCraftApp {
             self.print_draft.apply_setup();
         }
         self.print_draft.orientation = print::Orientation::Auto;
+        self.print_draft.reset_558e_content();
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(p) = printer {
             self.read_papers_in_background(p.clone());
@@ -340,6 +341,7 @@ impl PdfCraftApp {
             d.driver_error = None;
             // What this printer was last printed with (#2001).
             d.apply_setup();
+            d.reset_558e_content();
             d.reset_unoverridden_custom_paper();
             d.apply_printer_papers(Vec::new());
         }
