@@ -14,6 +14,38 @@ mod windows_duplex;
 #[cfg(windows)]
 mod native_558e;
 
+#[cfg(windows)]
+mod raw_558e;
+
+/// RAW keeps the original entire document; it cannot apply layout or page selections.
+pub fn quality_v47_raw_document(pages: &[usize], sizes: &[(f64,f64)], paper: (f64,f64), orientation: &str) -> bool {
+    fn a4((w,h): (f64,f64)) -> bool {
+        (w.min(h)-595.28).abs() <= 3.0 && (w.max(h)-841.89).abs() <= 3.0
+    }
+    !sizes.is_empty() && orientation == "auto" && a4(paper)
+        && pages.iter().copied().eq(0..sizes.len()) && sizes.iter().copied().all(a4)
+}
+
+#[cfg(windows)]
+pub fn submit_raw_original_558e(pdf: &[u8], job: &Job, pages: usize, progress: &mut dyn FnMut(usize,usize)) -> Result<Option<String>, crate::PrintError> {
+    raw_558e::submit(pdf, job, pages, progress)
+}
+
+#[cfg(test)]
+#[test]
+fn quality_v47_raw_only_complete_a4_document() {
+    let a4 = (595.28,841.89);
+    let mut sizes = vec![a4;200];
+    let pages: Vec<_> = (0..200).collect();
+    assert!(quality_v47_raw_document(&pages,&sizes,a4,"auto"));
+    assert!(!quality_v47_raw_document(&pages[1..],&sizes,a4,"auto"));
+    assert!(!quality_v47_raw_document(&pages.iter().copied().rev().collect::<Vec<_>>(),&sizes,a4,"auto"));
+    assert!(!quality_v47_raw_document(&pages,&sizes,a4,"portrait"));
+    assert!(!quality_v47_raw_document(&pages,&sizes,(612.0,792.0),"auto"));
+    sizes[199] = (612.0,792.0);
+    assert!(!quality_v47_raw_document(&pages,&sizes,a4,"auto"));
+}
+
 /// Use the physically verified route for the shop's monochrome 558e only.
 #[cfg(windows)]
 pub fn native_558e_name(queue: &str) -> bool {

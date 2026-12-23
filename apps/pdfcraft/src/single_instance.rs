@@ -178,8 +178,8 @@ pub fn claim(files: &[String], may_hand_off: bool, combine: bool, profile_root: 
 /// nightly profile's `single-instance` folder when running isolated; none when `%LOCALAPPDATA%` is unset.
 #[cfg(windows)]
 fn socket_path(profile_root: Option<&std::path::Path>) -> Option<std::path::PathBuf> {
-    // Isolate the Quality V46 Windows build from older installed versions.
-    let name = format!("v46-{}", socket_name(session_id(), std::env::var("SESSIONNAME").ok().as_deref()));
+    // Isolate the Quality V47 Windows build from older installed versions.
+    let name = format!("v47-{}", socket_name(session_id(), std::env::var("SESSIONNAME").ok().as_deref()));
     if let Some(root) = profile_root {
         return Some(root.join("single-instance").join(name));
     }

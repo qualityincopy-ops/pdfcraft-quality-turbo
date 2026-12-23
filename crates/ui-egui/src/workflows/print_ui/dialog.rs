@@ -88,6 +88,7 @@ impl PdfCraftApp {
         let fresh = PrintDraft::default();
         self.print_draft = PrintDraft {
             copies: fresh.copies,
+            duplex: fresh.duplex,
             range: fresh.range,
             subset: fresh.subset,
             reverse: fresh.reverse,

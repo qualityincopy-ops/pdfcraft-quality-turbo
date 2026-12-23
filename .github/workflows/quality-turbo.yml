@@ -1,8 +1,8 @@
-name: Quality Ultra Turbo V46 Windows x64
+name: Quality Ultra Turbo V47 Windows x64
 on:
   workflow_dispatch:
   push:
-    branches: [quality-v46-konica-full-document]
+    branches: [quality-v47-raw-pdf-simplex]
     paths:
       - '.github/workflows/quality-turbo.yml'
       - 'crates/ui-egui/src/workflows/print_ui.rs'
@@ -10,6 +10,8 @@ on:
       - 'scripts/quality_v39.py'
       - 'scripts/quality_v38.py'
       - 'windows/TurboAuto.cs'
+      - 'windows/QualityRaw558e.cs'
+      - 'crates/print/src/spool/raw_558e.rs'
       - 'crates/engine/src/quality_turbo.rs'
       - 'crates/engine/src/spooler.rs'
       - 'crates/engine/src/spooler/progressive.rs'
@@ -38,6 +40,12 @@ jobs:
           $output = Join-Path $PWD.Path 'PdfCraft-Turbo.exe'
           & $compiler /nologo /codepage:65001 /target:winexe /platform:x64 /optimize+ /r:System.Windows.Forms.dll "/out:$output" $source
           if ($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath $output -PathType Leaf)) { throw "launcher compile failed" }
+          $rawSource = (Resolve-Path -LiteralPath 'windows\QualityRaw558e.cs').Path
+          $rawOutput = Join-Path $PWD.Path 'QualityRaw558e.exe'
+          & $compiler /nologo /codepage:65001 /target:exe /platform:x64 /optimize+ /r:System.Drawing.dll "/out:$rawOutput" $rawSource
+          if ($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath $rawOutput -PathType Leaf)) { throw "RAW helper compile failed" }
+          & $rawOutput --self-test
+          if ($LASTEXITCODE -ne 0) { throw "RAW byte stream self-test failed" }
       - name: Rust 1.95
         shell: pwsh
         run: |
@@ -82,6 +90,10 @@ jobs:
         run: python scripts/quality_v45_test.py
       - name: Regression - full document mode for the Konica 558e
         run: cargo test --locked -p pdfcraft-ui-egui --lib quality_v46_konica_never_inherits_forms_only -- --nocapture
+      - name: RAW 200-page eligibility regression
+        run: cargo test --locked -p pdfcraft-print quality_v47_raw_ -- --nocapture
+      - name: Single-sided default and manual duplex regression
+        run: cargo test --locked -p pdfcraft-ui-egui --lib quality_v47_simplex_ -- --nocapture
       - name: Test the compiled Rust bridge for the unified BAT path
         run: cargo test --locked -p pdfcraft-print quality_v45_bat_ -- --nocapture
       - name: Verify 113 in-memory GDI sheets contain actual page colors and arrive in order
@@ -116,21 +128,23 @@ jobs:
         run: cargo test --locked -p pdfcraft-ui-egui --lib quality_v14_native_settings_reach_job_only_for_selected_printer
       - name: Build release
         run: cargo build --locked --release -p pdfcraft
-      - name: Assemble V46
+      - name: Assemble V47
         shell: pwsh
         run: |
           $dll = Get-ChildItem target/release/build -Recurse -Filter pdfium.dll | Where-Object { Test-Path (Join-Path $_.DirectoryName ".sigstore-verified") } | Select-Object -First 1
           if (!$dll) { throw "verified release PDFium DLL missing" }
           Copy-Item $dll.FullName target/release/pdfium.dll
-          foreach ($file in @('target/release/pdfcraft.exe', 'target/release/pdfium.dll', 'PdfCraft-Turbo.exe')) {
+          Copy-Item QualityRaw558e.exe target/release/QualityRaw558e.exe
+          foreach ($file in @('target/release/pdfcraft.exe', 'target/release/pdfium.dll', 'target/release/QualityRaw558e.exe', 'PdfCraft-Turbo.exe')) {
             if (!(Test-Path -LiteralPath $file -PathType Leaf) -or (Get-Item -LiteralPath $file).Length -eq 0) { throw "Missing or empty package file: $file" }
           }
       - uses: actions/upload-artifact@v4
         with:
-          name: PdfCraft-Quality-Ultra-Turbo-V46-Windows-x64
+          name: PdfCraft-Quality-Ultra-Turbo-V47-Windows-x64
           path: |
             target/release/pdfcraft.exe
             target/release/pdfium.dll
+            target/release/QualityRaw558e.exe
             PdfCraft-Turbo.exe
             QUALITY-TURBO-V2.md
             QUALITY-TURBO-V6.md
@@ -142,6 +156,7 @@ jobs:
             QUALITY-TURBO-V12.md
             QUALITY-TURBO-V45.md
             QUALITY-TURBO-V46.md
+            QUALITY-TURBO-V47.md
             Quality-Turbo.ps1
             Iniciar-Turbo.cmd
           if-no-files-found: error

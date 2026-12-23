@@ -689,11 +689,23 @@ impl PdfCraftApp {
         } else { None };
         #[cfg(not(windows))]
         let native: Option<(Vec<usize>, (f64,f64), &'static str)> = None;
+        #[cfg(windows)]
+        let raw = native.as_ref().is_some_and(|(pages, paper, orient)| {
+            self.print_draft.duplex == Some(spool::Duplex::Off)
+                && self.print_draft.copies == 1 && !self.print_draft.as_image
+                && self.print_draft.driver_settings.is_none() && self.print_draft.driver_choices.is_empty()
+                && self.print_draft.quality_preset.is_empty()
+                && spool::quality_v47_raw_document(pages,
+                    &doc.info.pages.iter().map(|p| (f64::from(p.width), f64::from(p.height))).collect::<Vec<_>>(),
+                    *paper, orient)
+        });
+        #[cfg(not(windows))]
+        let raw = false;
         let bytes = if native.is_some() {
-            log::info!("V46: PDF original, sem composicao");
+            log::info!("V47: PDF original, sem composicao");
             doc.bytes.as_ref().clone()
         } else {
-            log::info!("V46: compondo PDF para preservar edicoes, layout ou permissoes");
+            log::info!("V47: compondo PDF para preservar edicoes, layout ou permissoes");
             self.session.print_pdf(id, &settings).map_err(|e| e.to_string())?
         };
         log::info!("Quality Turbo: compose={}ms, bytes={}", turbo_started.elapsed().as_millis(), bytes.len());
@@ -716,7 +728,7 @@ impl PdfCraftApp {
                 if let Ok(sheets) = print::layout(&sizes, &settings) {
                     print::add_cups_orientation(&mut job.options, &sheets);
                 }
-                self.send_to_printer(printer, bytes, job, settings.raster.is_some(), turbo_started, native)
+                self.send_to_printer(printer, bytes, job, settings.raster.is_some(), turbo_started, native, raw)
             }
             None => self.save_print_pdf(&name, bytes),
         }?;
@@ -732,7 +744,7 @@ impl PdfCraftApp {
     /// the progress card counts the sheets as they reach the spooler, and the spooler's answer
     /// arrives as a notice.
     #[cfg(not(target_arch = "wasm32"))]
-    fn send_to_printer(&mut self, printer: String, bytes: Vec<u8>, mut job: spool::Job, rasterized: bool, queued_at: web_time::Instant, _native: Option<(Vec<usize>, (f64,f64), &'static str)>) -> Result<PrintStart, String> {
+    fn send_to_printer(&mut self, printer: String, bytes: Vec<u8>, mut job: spool::Job, rasterized: bool, queued_at: web_time::Instant, _native: Option<(Vec<usize>, (f64,f64), &'static str)>, _raw: bool) -> Result<PrintStart, String> {
         let ticket = self.print_tasks.next_ticket;
         self.print_tasks.next_ticket = ticket.wrapping_add(1);
         let count = Arc::new(super::job_count::JobCount::default());
@@ -817,14 +829,20 @@ impl PdfCraftApp {
                     #[cfg(windows)]
                     None if _native.is_some() => {
                         let (pages, paper, orient) = _native.as_ref().ok_or_else(|| "Selecao nativa ausente".to_string())?;
-                        spool::submit_native_original(&bytes, &job, pages, *paper, orient, &mut report).map_err(|e| e.to_string())
+                        let raw_result = if _raw {
+                            spool::submit_raw_original_558e(&bytes, &job, pages.len(), &mut report).map_err(|e| e.to_string())?
+                        } else { None };
+                        match raw_result {
+                            Some(message) => Ok(message),
+                            None => spool::submit_native_original(&bytes, &job, pages, *paper, orient, &mut report).map_err(|e| e.to_string()),
+                        }
                     },
                     None => spool::submit_prepared_with_progress(&bytes, &job, rasterized || protected || direct, &mut report).map_err(|e| e.to_string()),
                 };
                 log::info!("Quality Turbo: spool submission={}ms, total={}ms, ok={}", send_started.elapsed().as_millis(),
                     queued_at.elapsed().as_millis(), result.is_ok());
                 result.map(|msg| match first_page {
-                    Some(first) => format!("{msg} · V46 · 1ª página processada em {first:.1} s · envio em {:.1} s", queued_at.elapsed().as_secs_f64()),
+                    Some(first) => format!("{msg} · V47 · aceitação em {first:.1} s · envio em {:.1} s", queued_at.elapsed().as_secs_f64()),
                     None => msg,
                 })
             })
@@ -837,7 +855,7 @@ impl PdfCraftApp {
 
     /// A browser has no spooler: `submit` answers at once.
     #[cfg(target_arch = "wasm32")]
-    fn send_to_printer(&mut self, printer: String, bytes: Vec<u8>, job: spool::Job, _rasterized: bool, _queued_at: web_time::Instant, _native: Option<(Vec<usize>, (f64,f64), &'static str)>) -> Result<PrintStart, String> {
+    fn send_to_printer(&mut self, printer: String, bytes: Vec<u8>, job: spool::Job, _rasterized: bool, _queued_at: web_time::Instant, _native: Option<(Vec<usize>, (f64,f64), &'static str)>, _raw: bool) -> Result<PrintStart, String> {
         let msg = spool::submit(&bytes, &job).map_err(|e| e.to_string())?;
         self.report_print_job(&printer, Ok(msg));
         Ok(PrintStart::Sent)
@@ -1086,12 +1104,17 @@ mod tests {
         assert_eq!(off.job("report.pdf").duplex, Some(spool::Duplex::Off));
     }
 
-    /// Untouched, Two-sided sends nothing, so the duplex set in the printer's Properties applies
-    /// (#2422); cut and stack still asks for single-sided sheets.
+    /// Quality V47: start each print on one side, keep manual duplex available.
     #[test]
-    fn two_sided_follows_the_printer_until_chosen() {
-        assert_eq!(PrintDraft::default().duplex, None);
-        assert_eq!(PrintDraft::default().job("report.pdf").duplex, None);
+    fn quality_v47_simplex_default_and_manual_duplex() {
+        assert_eq!(PrintDraft::default().duplex, Some(spool::Duplex::Off));
+        assert_eq!(PrintDraft::default().job("report.pdf").duplex, Some(spool::Duplex::Off));
+        let mut saved = PrintDraft { printer: Some("Office".into()), duplex: Some(spool::Duplex::LongEdge), ..PrintDraft::default() };
+        saved.remember_setup();
+        saved.apply_setup();
+        assert_eq!(saved.duplex, Some(spool::Duplex::Off));
+        saved.duplex = Some(spool::Duplex::LongEdge);
+        assert_eq!(saved.job("report.pdf").duplex, Some(spool::Duplex::LongEdge));
         let mut cut = PrintDraft { handling: Handling::Multiple, order: PageOrder::CutStack, ..PrintDraft::default() };
         assert_eq!(cut.job("report.pdf").duplex, Some(spool::Duplex::Off));
         assert!(cut.settings(4, &[]).is_ok(), "the printer's default doesn't block cut and stack");

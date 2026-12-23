@@ -43,7 +43,7 @@ static class Turbo {
             }
             return 0;
         } catch (Exception ex) {
-            MessageBox.Show(ex.Message, "PdfCraft Ultra Turbo V46", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            MessageBox.Show(ex.Message, "PdfCraft Ultra Turbo V47", MessageBoxButtons.OK, MessageBoxIcon.Error);
             return 1;
         }
     }

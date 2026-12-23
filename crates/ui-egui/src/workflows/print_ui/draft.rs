@@ -132,7 +132,7 @@ impl Default for PrintDraft {
             copies: 1,
             collate: true,
             grayscale: false,
-            duplex: None,
+            duplex: Some(spool::Duplex::Off),
             which: Which::All,
             range: String::new(),
             selected: Vec::new(),
@@ -423,7 +423,7 @@ impl PrintDraft {
         let paper = if self.handling == Handling::Label { self.paper_before_label.unwrap_or(self.paper) } else { self.paper };
         // By name, so a custom paper is found again however the list changes.
         let setup =
-            PrinterSetup { paper: self.paper_name_at(paper).to_string(), size: self.size, custom_scale: self.custom_scale, duplex: self.duplex };
+            PrinterSetup { paper: self.paper_name_at(paper).to_string(), size: self.size, custom_scale: self.custom_scale, duplex: Some(spool::Duplex::Off) };
         setups::record(&mut self.setups, &printer, setup);
     }
 
@@ -432,11 +432,12 @@ impl PrintDraft {
     /// label stock, the printer's paper is what leaving Label gives back. A custom paper taken
     /// off the list since leaves the paper as it is.
     pub fn apply_setup(&mut self) {
+        // Quality V47: a new printer always starts single-sided.
+        self.duplex = Some(spool::Duplex::Off);
         let Some(printer) = self.printer.as_deref() else { return };
         let Some(setup) = self.setups.iter().find(|(name, _)| name == printer).map(|(_, s)| s.clone()) else { return };
         self.size = setup.size;
         self.custom_scale = setup.custom_scale;
-        self.duplex = setup.duplex;
         if let Some(paper) = self.paper_index(&setup.paper) {
             if self.handling == Handling::Label {
                 self.paper_before_label = Some(paper);
