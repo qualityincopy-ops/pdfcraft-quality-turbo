@@ -6,7 +6,7 @@ use std::os::windows::process::CommandExt;
 use std::process::{Command, Stdio};
 
 fn err(e: impl std::fmt::Display) -> PrintError {
-    PrintError::Spool(format!("Konica 558e V45: {e}"))
+    PrintError::Spool(format!("Konica 558e V46: {e}"))
 }
 // Private per-job directory: snapshot the PDF bytes once and invoke the
 // same file-based WinRT loader and ScriptBlock mechanism as the standalone BAT.
@@ -19,7 +19,7 @@ impl Stage {
             .unwrap_or_default().as_nanos();
         for _ in 0..16 {
             let serial = NEXT.fetch_add(1, Ordering::Relaxed);
-            let path = std::env::temp_dir().join(format!("pdfcraft-v45-{}-{stamp}-{serial}", std::process::id()));
+            let path = std::env::temp_dir().join(format!("pdfcraft-v46-{}-{stamp}-{serial}", std::process::id()));
             match std::fs::create_dir(&path) {
                 Ok(()) => {
                     let stage = Self(path);
@@ -54,7 +54,7 @@ fn submit_inner(pdf: &[u8], job: &Job, selection: Option<&[usize]>, paper: Optio
     let (pw, ph) = paper.map_or((0.0,0.0), |(w,h)| (w*100.0/72.0,h*100.0/72.0));
     let duplex = match job.duplex { None => "default", Some(Duplex::Off) => "off", Some(Duplex::LongEdge) => "long", Some(Duplex::ShortEdge) => "short" };
     let script = include_str!("quality_native_558e_v45.ps1");
-    log::info!("V45 BAT unico 558e: pages={}, copies={}, duplex={duplex}", pages.len(), job.copies);
+    log::info!("V46 BAT unico 558e: pages={}, copies={}, duplex={duplex}", pages.len(), job.copies);
     let stage = Stage::new(pdf, pages, script).map_err(err)?;
     let mut command = Command::new(exe);
     command
@@ -80,18 +80,22 @@ fn submit_inner(pdf: &[u8], job: &Job, selection: Option<&[usize]>, paper: Optio
     let mut sent = 0;
     let mut total = 0;
     let mut done = false;
+    let mut blank_samples = 0usize;
     for line in BufReader::new(child.stdout.take().expect("piped stdout")).lines().map_while(Result::ok) {
         let parts: Vec<_> = line.split_whitespace().collect();
         match parts.as_slice() {
             ["PAGE", n, t, ink] => if let (Ok(n), Ok(t)) = (n.parse::<usize>(), t.parse::<usize>()) {
                 if n == sent + 1 && t >= n && (total == 0 || total == t) {
                     sent=n; total=t;
-                    log::info!("V45 BAT unico bitmap {n}/{t}: amostras com tinta={ink}");
-                    if *ink == "0" { log::warn!("V45 BAT unico: pagina {n} com amostra sem tinta; pode ser pagina vazia original."); }
+                    log::info!("V46 BAT unico bitmap {n}/{t}: amostras com tinta={ink}");
+                    if *ink == "0" {
+                        blank_samples += 1;
+                        log::warn!("V46 BAT unico: pagina {n} com amostra sem tinta; pode ser pagina vazia original.");
+                    }
                     progress(n,t);
-                } else { log::error!("V45 progresso nativo fora de ordem: {n}/{t}"); }
+                } else { log::error!("V46 progresso nativo fora de ordem: {n}/{t}"); }
             },
-            ["START", ..] | ["DETAIL", ..] => log::info!("V45 native {line}"),
+            ["START", ..] | ["DETAIL", ..] => log::info!("V46 native {line}"),
             ["DONE", n] => { done = n.parse::<usize>().ok() == Some(sent); },
             _ => {}
         }
@@ -101,7 +105,10 @@ fn submit_inner(pdf: &[u8], job: &Job, selection: Option<&[usize]>, paper: Optio
     if !status.success() || !done || sent == 0 || sent != total || (!pages.is_empty() && sent != pages.len()) {
         return Err(err(format!("envio incompleto ({sent}/{total}); verifique a fila antes de repetir. {}", String::from_utf8_lossy(&diagnostic).trim())));
     }
-    Ok(format!("{sent} pagina(s) enviada(s) ao spool pelo Windows (V45 BAT UNICO 558e, 600 DPI)"))
+    let warning = if blank_samples > 0 {
+        format!("; ATENÇÃO: {blank_samples} página(s) sem tinta detectada na amostragem; confira o original e a impressão")
+    } else { String::new() };
+    Ok(format!("{sent} pagina(s) enviada(s) ao spool pelo Windows (V46 BAT UNICO 558e, 600 DPI){warning}"))
 }
 
 #[cfg(test)]
@@ -136,7 +143,7 @@ mod tests {
             pdf.extend_from_slice(format!("{o:010} 00000 n \n").as_bytes());
         }
         pdf.extend_from_slice(format!("trailer\n<< /Size 7 /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n").as_bytes());
-        let dir = std::env::temp_dir().join(format!("pdfcraft-v45-test-{}",std::process::id()));
+        let dir = std::env::temp_dir().join(format!("pdfcraft-v46-test-{}",std::process::id()));
         std::fs::create_dir(&dir).expect("fresh test directory");
         let output = dir.join("native.pdf");
         let mut j = Job::default();
