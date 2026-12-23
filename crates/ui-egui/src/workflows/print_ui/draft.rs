@@ -190,6 +190,29 @@ pub fn default_papers() -> Vec<(String, (f64, f64))> {
 }
 
 impl PrintDraft {
+    /// The shop's monochrome 558e always prints document content, never a forms-only overlay.
+    pub(super) fn quality_558e(&self) -> bool {
+        #[cfg(windows)]
+        { self.printer.as_deref().is_some_and(spool::native_558e_name) }
+        #[cfg(not(windows))]
+        { false }
+    }
+
+    pub(super) fn effective_content(&self) -> Content {
+        if self.quality_558e() && self.content == Content::FormFieldsOnly {
+            Content::DocumentAndMarkups
+        } else {
+            self.content
+        }
+    }
+
+    /// Start each 558e job with the full-document mode that passed the physical BAT test.
+    pub(super) fn reset_558e_content(&mut self) {
+        if self.quality_558e() {
+            self.content = Content::DocumentAndMarkups;
+        }
+    }
+
     /// Find the index of a paper in `self.papers` matching `size`, allowing for orientation.
     pub fn matching_paper(&self, size: (f64, f64)) -> Option<usize> {
         print::matching_paper(size).or_else(|| {
@@ -452,7 +475,7 @@ impl PrintDraft {
                 paper,
                 orientation: self.orientation,
                 layout: size,
-                content: self.content,
+                content: self.effective_content(),
                 raster,
                 crops: Vec::new(),
                 area: Some(area),
@@ -499,7 +522,7 @@ impl PrintDraft {
             paper,
             orientation: self.orientation,
             layout,
-            content: self.content,
+            content: self.effective_content(),
             raster: self.raster(),
             crops: self.crops.clone(),
             area: None,
@@ -589,5 +612,31 @@ mod quality_v14_driver_tests {
     }
     fn craft_print_dev_mode(bytes: Vec<u8>) -> spool::rgb::DevMode {
         spool::rgb::DevMode::from_bytes(bytes).unwrap()
+    }
+}
+
+#[cfg(all(test, windows))]
+mod quality_v46_content_tests {
+    use super::*;
+
+    #[test]
+    fn quality_v46_konica_never_inherits_forms_only() {
+        let mut d = PrintDraft {
+            printer: Some("KONICA 558e - Preto e branco".into()),
+            content: Content::FormFieldsOnly,
+            ..Default::default()
+        };
+        let labels = vec!["1".to_owned()];
+        // Saved/legacy settings cannot suppress the actual document, even outside the dialog.
+        assert_eq!(d.settings(1, &labels).unwrap().content, Content::DocumentAndMarkups);
+        d.reset_558e_content();
+        assert_eq!(d.content, Content::DocumentAndMarkups);
+        d.content = Content::Document;
+        assert_eq!(d.settings(1, &labels).unwrap().content, Content::Document);
+        // Other printers retain their explicit forms-only functionality.
+        d.printer = Some("EPSON WF-C5710".into());
+        d.content = Content::FormFieldsOnly;
+        d.reset_558e_content();
+        assert_eq!(d.settings(1, &labels).unwrap().content, Content::FormFieldsOnly);
     }
 }
