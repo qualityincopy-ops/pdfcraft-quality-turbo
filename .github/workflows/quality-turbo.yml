@@ -1,11 +1,12 @@
-name: Quality Ultra Turbo V45 Windows x64
+name: Quality Ultra Turbo V46 Windows x64
 on:
   workflow_dispatch:
   push:
-    branches: [quality-v45-konica-bat-unico]
+    branches: [quality-v46-konica-full-document]
     paths:
       - '.github/workflows/quality-turbo.yml'
       - 'crates/ui-egui/src/workflows/print_ui.rs'
+      - 'crates/ui-egui/src/workflows/print_ui/**'
       - 'scripts/quality_v39.py'
       - 'scripts/quality_v38.py'
       - 'windows/TurboAuto.cs'
@@ -79,6 +80,8 @@ jobs:
           $dll.DirectoryName >> $env:GITHUB_PATH
       - name: Verify native 558e renderer and virtual spool when available
         run: python scripts/quality_v45_test.py
+      - name: Regression - full document mode for the Konica 558e
+        run: cargo test --locked -p pdfcraft-ui-egui --lib quality_v46_konica_never_inherits_forms_only -- --nocapture
       - name: Test the compiled Rust bridge for the unified BAT path
         run: cargo test --locked -p pdfcraft-print quality_v45_bat_ -- --nocapture
       - name: Verify 113 in-memory GDI sheets contain actual page colors and arrive in order
@@ -113,7 +116,7 @@ jobs:
         run: cargo test --locked -p pdfcraft-ui-egui --lib quality_v14_native_settings_reach_job_only_for_selected_printer
       - name: Build release
         run: cargo build --locked --release -p pdfcraft
-      - name: Assemble V45
+      - name: Assemble V46
         shell: pwsh
         run: |
           $dll = Get-ChildItem target/release/build -Recurse -Filter pdfium.dll | Where-Object { Test-Path (Join-Path $_.DirectoryName ".sigstore-verified") } | Select-Object -First 1
@@ -124,7 +127,7 @@ jobs:
           }
       - uses: actions/upload-artifact@v4
         with:
-          name: PdfCraft-Quality-Ultra-Turbo-V45-Windows-x64
+          name: PdfCraft-Quality-Ultra-Turbo-V46-Windows-x64
           path: |
             target/release/pdfcraft.exe
             target/release/pdfium.dll
@@ -138,6 +141,7 @@ jobs:
             QUALITY-TURBO-V11.md
             QUALITY-TURBO-V12.md
             QUALITY-TURBO-V45.md
+            QUALITY-TURBO-V46.md
             Quality-Turbo.ps1
             Iniciar-Turbo.cmd
           if-no-files-found: error
