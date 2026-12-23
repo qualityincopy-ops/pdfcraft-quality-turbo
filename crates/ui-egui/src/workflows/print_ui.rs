@@ -690,10 +690,10 @@ impl PdfCraftApp {
         #[cfg(not(windows))]
         let native: Option<(Vec<usize>, (f64,f64), &'static str)> = None;
         let bytes = if native.is_some() {
-            log::info!("V45: PDF original, sem composicao");
+            log::info!("V46: PDF original, sem composicao");
             doc.bytes.as_ref().clone()
         } else {
-            log::info!("V45: compondo PDF para preservar edicoes, layout ou permissoes");
+            log::info!("V46: compondo PDF para preservar edicoes, layout ou permissoes");
             self.session.print_pdf(id, &settings).map_err(|e| e.to_string())?
         };
         log::info!("Quality Turbo: compose={}ms, bytes={}", turbo_started.elapsed().as_millis(), bytes.len());
@@ -824,7 +824,7 @@ impl PdfCraftApp {
                 log::info!("Quality Turbo: spool submission={}ms, total={}ms, ok={}", send_started.elapsed().as_millis(),
                     queued_at.elapsed().as_millis(), result.is_ok());
                 result.map(|msg| match first_page {
-                    Some(first) => format!("{msg} · V45 · 1ª página processada em {first:.1} s · envio em {:.1} s", queued_at.elapsed().as_secs_f64()),
+                    Some(first) => format!("{msg} · V46 · 1ª página processada em {first:.1} s · envio em {:.1} s", queued_at.elapsed().as_secs_f64()),
                     None => msg,
                 })
             })
