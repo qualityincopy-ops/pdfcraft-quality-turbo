@@ -448,7 +448,7 @@ fn advanced_section(d: &PrintDraft) -> PrintSection {
         lbl(tl!("Advanced")),
         vec![
             check("as_image", lbl(tl!("Print as image")), d.as_image),
-            choice("dpi", row_label(tl!("Resolution:")), dpi, &(d.dpi.round() as u32).to_string()).enabled_when("as_image", true),
+            choice("dpi", row_label(tl!("Resolution:")), dpi, &"300".to_string()).enabled_when("as_image", true),
             note(
                 "note.image",
                 tl!("Use it when a printer skips text, shading or transparency. The print is no longer searchable text; with Print in grayscale, the pictures are grey."),
@@ -485,7 +485,7 @@ pub(super) fn fields_from_draft(d: &PrintDraft) -> DialogFields {
     f.set("quality_preset", if d.quality_preset.is_empty() { "none" } else { &d.quality_preset });
     f.set("content", id_of(&CONTENT, d.effective_content()));
     f.set("as_image", d.as_image);
-    f.set("dpi", (d.dpi.round() as u32).to_string());
+    f.set("dpi", "300".to_string());
     f.set("paper", d.paper_name());
     f.set("custom_open", d.custom_new.is_some());
     if let Some((name, width, height)) = &d.custom_new {

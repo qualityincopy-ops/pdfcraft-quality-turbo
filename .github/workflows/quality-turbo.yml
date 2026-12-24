@@ -1,8 +1,8 @@
-name: Quality Ultra Turbo V47 Windows x64
+name: Quality Ultra Turbo V48 Windows x64
 on:
   workflow_dispatch:
   push:
-    branches: [quality-v47-raw-pdf-simplex]
+    branches: [quality-v48-raw-all-modes]
     paths:
       - '.github/workflows/quality-turbo.yml'
       - 'crates/ui-egui/src/workflows/print_ui.rs'
@@ -90,8 +90,8 @@ jobs:
         run: python scripts/quality_v45_test.py
       - name: Regression - full document mode for the Konica 558e
         run: cargo test --locked -p pdfcraft-ui-egui --lib quality_v46_konica_never_inherits_forms_only -- --nocapture
-      - name: RAW 200-page eligibility regression
-        run: cargo test --locked -p pdfcraft-print quality_v47_raw_ -- --nocapture
+      - name: RAW paper size, 200-page and copy order regression
+        run: cargo test --locked -p pdfcraft-print quality_v48_raw_ -- --nocapture
       - name: Single-sided default and manual duplex regression
         run: cargo test --locked -p pdfcraft-ui-egui --lib quality_v47_simplex_ -- --nocapture
       - name: Test the compiled Rust bridge for the unified BAT path
@@ -128,7 +128,7 @@ jobs:
         run: cargo test --locked -p pdfcraft-ui-egui --lib quality_v14_native_settings_reach_job_only_for_selected_printer
       - name: Build release
         run: cargo build --locked --release -p pdfcraft
-      - name: Assemble V47
+      - name: Assemble V48
         shell: pwsh
         run: |
           $dll = Get-ChildItem target/release/build -Recurse -Filter pdfium.dll | Where-Object { Test-Path (Join-Path $_.DirectoryName ".sigstore-verified") } | Select-Object -First 1
@@ -140,7 +140,7 @@ jobs:
           }
       - uses: actions/upload-artifact@v4
         with:
-          name: PdfCraft-Quality-Ultra-Turbo-V47-Windows-x64
+          name: PdfCraft-Quality-Ultra-Turbo-V48-Windows-x64
           path: |
             target/release/pdfcraft.exe
             target/release/pdfium.dll
@@ -157,6 +157,7 @@ jobs:
             QUALITY-TURBO-V45.md
             QUALITY-TURBO-V46.md
             QUALITY-TURBO-V47.md
+            QUALITY-TURBO-V48.md
             Quality-Turbo.ps1
             Iniciar-Turbo.cmd
           if-no-files-found: error

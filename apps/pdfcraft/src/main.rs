@@ -82,7 +82,7 @@ fn app_id() -> &'static str {
 }
 
 fn app_title() -> &'static str {
-    if is_nightly() { "PdfCraft Nightly" } else { "PdfCraft Quality Turbo V47" }
+    if is_nightly() { "PdfCraft Nightly" } else { "PdfCraft Quality Turbo V48" }
 }
 
 fn app_icon_png() -> &'static [u8] {
@@ -1060,7 +1060,7 @@ mod nightly_bootstrap_tests {
     fn stable_defaults_and_nightly_version_line() {
         assert!(!is_nightly());
         assert_eq!(app_id(), APP_ID);
-        assert_eq!(app_title(), "PdfCraft Quality Turbo V47");
+        assert_eq!(app_title(), "PdfCraft Quality Turbo V48");
         assert_eq!(app_icon_png(), APP_ICON_PNG);
         assert!(!built_version().is_empty());
         assert_eq!(nightly_version_line(), format!("PdfCraft {} (nightly-v1)", built_version()));

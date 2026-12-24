@@ -27,7 +27,7 @@ pub enum Handling {
 pub const CUSTOM_SCALE: std::ops::RangeInclusive<f64> = 1.0..=1000.0;
 
 /// The resolutions the Print dialog offers for Print as image, in dots per inch.
-pub const IMAGE_DPI: [f64; 3] = [150.0, 300.0, 600.0];
+pub const IMAGE_DPI: [f64; 1] = [300.0];
 
 #[derive(Clone, PartialEq)]
 pub struct PrivateDriverSettings(pub spool::DriverSettings);
@@ -532,7 +532,7 @@ impl PrintDraft {
 
     /// Print as image: pictures at the chosen resolution, grey when grayscale is asked for.
     fn raster(&self) -> Option<print::Raster> {
-        self.as_image.then_some(print::Raster { dpi: self.dpi, grayscale: self.grayscale, colour: None })
+        self.as_image.then_some(print::Raster { dpi: 300.0, grayscale: self.grayscale, colour: None })
     }
 
     /// Whether multiple pages per sheet should be cut and stacked into sorted piles.

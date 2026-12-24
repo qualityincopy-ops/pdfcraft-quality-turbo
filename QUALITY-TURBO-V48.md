@@ -1,0 +1,11 @@
+# Quality Ultra Turbo V48 — RAW PDF/PJL
+- Konica 558e / 558SeriesPCL: RAW obrigatório por padrão, um único trabalho Winspool e sem retorno automático a GDI/BAT.
+- PDF inteiro, seleção de páginas, tamanhos diferentes, retrato ou paisagem: reutiliza os bytes originais quando já correspondem ao trabalho; caso contrário cria um único PDF pronto, normalmente vetorial.
+- PJL DUPLEX=OFF, DUPLEX=ON + BINDING=LONGEDGE ou SHORTEDGE. Apenas frente é padrão ao abrir e trocar impressoras. Os testes físicos de 24/12/26 confirmaram simplex (38 ms, 2 páginas) e borda longa (40 ms, 2 páginas); borda curta ainda não foi testada fisicamente.
+- Cópias em um único PDF com recursos compartilhados; preserva ordem e pares duplex, com verso vazio entre cópias ímpares.
+- Prepara o arquivo completo antes de iniciar o job; WritePrinter de uma vez para arquivos usuais, segmentos de bytes no mesmo job quando grandes. O Windows e o firmware ainda controlam a velocidade mecânica.
+- 300 DPI fixos no processamento de imagens do programa e no BAT de compatibilidade. PDF RAW não é rasterizado no PC e a resolução física é definida pela impressora.
+- Configurações privadas do driver, bandeja/acabamento e opções não incluídas no PJL podem seguir o padrão do equipamento; as dimensões/orientação são incluídas no PDF. Não muda configuração global.
+- Não force PDF RAW em outros modelos sem testar suporte. Outros dispositivos mantêm sua rota existente.
+- PDF 1.4 e 1.7 testados; versões/recursos novos e documentos grandes dependem do interpretador da Konica. Não há reenvio automático se houver erro/incerteza.
+- Mantenha QualityRaw558e.exe ao lado de target/release/pdfcraft.exe (extraia o ZIP completo). Modo RAW ligado automaticamente; PDFCRAFT_RAW_558E=0 somente para compatibilidade explícita, se necessário.

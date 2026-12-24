@@ -108,7 +108,7 @@ fn submit_inner(pdf: &[u8], job: &Job, selection: Option<&[usize]>, paper: Optio
     let warning = if blank_samples > 0 {
         format!("; ATENÇÃO: {blank_samples} página(s) sem tinta detectada na amostragem; confira o original e a impressão")
     } else { String::new() };
-    Ok(format!("{sent} pagina(s) enviada(s) ao spool pelo Windows (V46 BAT UNICO 558e, 600 DPI){warning}"))
+    Ok(format!("{sent} pagina(s) enviada(s) ao spool pelo Windows (V48 BAT UNICO 558e, 300 DPI){warning}"))
 }
 
 #[cfg(test)]

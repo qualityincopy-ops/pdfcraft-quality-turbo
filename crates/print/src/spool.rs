@@ -17,33 +17,168 @@ mod native_558e;
 #[cfg(windows)]
 mod raw_558e;
 
-/// RAW keeps the original entire document; it cannot apply layout or page selections.
-pub fn quality_v47_raw_document(pages: &[usize], sizes: &[(f64,f64)], paper: (f64,f64), orientation: &str) -> bool {
-    fn a4((w,h): (f64,f64)) -> bool {
-        (w.min(h)-595.28).abs() <= 3.0 && (w.max(h)-841.89).abs() <= 3.0
+/// V48 uses RAW automatically for the verified monochrome Konica. Opting out is explicit.
+#[cfg(windows)]
+pub fn quality_v48_raw_enabled() -> bool {
+    std::env::var("PDFCRAFT_RAW_558E").as_deref() != Ok("0")
+}
+
+/// Does the source already represent the requested sheets? False means compose a single
+/// print-ready PDF, NOT switching from RAW to GDI. Works for any matching paper size.
+pub fn quality_v48_raw_document(pages: &[usize], sizes: &[(f64,f64)], paper: (f64,f64), orientation: &str) -> bool {
+    let matches_paper = |(w,h): (f64,f64)| {
+        w.is_finite() && h.is_finite() && w > 0.0 && h > 0.0
+            && (w.min(h)-paper.0.min(paper.1)).abs() <= 3.0
+            && (w.max(h)-paper.0.max(paper.1)).abs() <= 3.0
+    };
+    !sizes.is_empty() && orientation == "auto"
+        && pages.iter().copied().eq(0..sizes.len()) && sizes.iter().copied().all(matches_paper)
+}
+
+/// Generate copy order in one PDF, keeping duplex pairs intact and inserting a blank
+/// back between odd-length copies. A blank is represented by None.
+#[cfg(any(windows,test))]
+fn raw_copy_order(count: usize, copies: u32, collate: bool, duplex: bool) -> Option<Vec<Option<usize>>> {
+    let copies = usize::try_from(copies).ok()?;
+    let stride = count.checked_add(usize::from(duplex && count % 2 != 0))?;
+    let total = stride.checked_mul(copies)?;
+    if count == 0 || total == 0 || total > 1_000_000 { return None; }
+    let mut order = Vec::with_capacity(total);
+    if collate {
+        for _ in 0..copies {
+            order.extend((0..stride).map(|p| (p < count).then_some(p)));
+        }
+    } else {
+        let step = if duplex { 2 } else { 1 };
+        for start in (0..stride).step_by(step) {
+            for _ in 0..copies {
+                order.extend((start..start+step).map(|p| (p < count).then_some(p)));
+            }
+        }
     }
-    !sizes.is_empty() && orientation == "auto" && a4(paper)
-        && pages.iter().copied().eq(0..sizes.len()) && sizes.iter().copied().all(a4)
+    // The last copy's blank reverse needs no page: the device ejects the last sheet.
+    if order.last() == Some(&None) { order.pop(); }
+    Some(order)
+}
+
+/// Reuse content streams and resources instead of drawing one image per copy.
+#[cfg(any(windows,test))]
+fn raw_repeat_sheets(pdf: &[u8], copies: u32, collate: bool, duplex: bool) -> Result<(Vec<u8>,usize), crate::PrintError> {
+    use pdfcraft_cos::{Dict,Document,Object,SaveOptions,write_full};
+    let err = |reason: &str| crate::PrintError::Spool(reason.to_string());
+    let mut doc = Document::open(std::sync::Arc::new(pdf.to_vec())).map_err(|e| crate::PrintError::Spool(e.to_string()))?;
+    let pages = pdfcraft_model::pages(&doc);
+    let order = raw_copy_order(pages.len(),copies,collate,duplex).ok_or_else(|| err("Quantidade de folhas RAW inválida"))?;
+    let mut root = doc.trailer().get(b"Root").and_then(|r| doc.resolve(r).as_dict().cloned()).ok_or_else(|| err("PDF RAW sem catálogo"))?;
+    let tree = doc.add(Object::Null);
+    let mut kids = Vec::with_capacity(order.len());
+    let mut last = (595.28,841.89);
+    for index in order {
+        let mut page = if let Some(index) = index {
+            last = pages[index].display_size(&doc);
+            pages[index].dict.clone()
+        } else {
+            let mut blank = Dict::new();
+            blank.set(b"Type".to_vec(),Object::name("Page"));
+            blank.set(b"MediaBox".to_vec(),Object::Array([0.0,0.0,last.0,last.1].iter().map(|v|Object::Real(*v)).collect()));
+            blank.set(b"Resources".to_vec(),Object::Dict(Dict::new()));
+            blank
+        };
+        page.set(b"Parent".to_vec(),Object::Ref(tree));
+        kids.push(Object::Ref(doc.add(Object::Dict(page))));
+    }
+    let count = kids.len();
+    let mut node = Dict::new();
+    node.set(b"Type".to_vec(),Object::name("Pages"));
+    node.set(b"Count".to_vec(),Object::Int(count as i64));
+    node.set(b"Kids".to_vec(),Object::Array(kids));
+    doc.set(tree,Object::Dict(node));
+    root.set(b"Pages".to_vec(),Object::Ref(tree));
+    let catalog = doc.add(Object::Dict(root));
+    doc.trailer_mut().set(b"Root".to_vec(),Object::Ref(catalog));
+    let output = write_full(&doc,&SaveOptions::default()).map_err(|e| crate::PrintError::Spool(e.to_string()))?;
+    Ok((output,count))
 }
 
 #[cfg(windows)]
-pub fn submit_raw_original_558e(pdf: &[u8], job: &Job, pages: usize, progress: &mut dyn FnMut(usize,usize)) -> Result<Option<String>, crate::PrintError> {
-    raw_558e::submit(pdf, job, pages, progress)
+pub fn submit_raw_original_558e(pdf: &[u8], job: &Job, pages: usize, progress: &mut dyn FnMut(usize,usize)) -> Result<String, crate::PrintError> {
+    if job.copies > 1 {
+        let duplex = matches!(job.duplex,Some(Duplex::LongEdge | Duplex::ShortEdge));
+        let (repeated,count) = raw_repeat_sheets(pdf,job.copies,job.collate,duplex)?;
+        let mut single = job.clone();
+        single.copies = 1;
+        return raw_558e::submit(&repeated,&single,count,progress);
+    }
+    let count = if pages > 0 { pages } else {
+        let doc = pdfcraft_cos::Document::open(std::sync::Arc::new(pdf.to_vec())).map_err(|e| crate::PrintError::Spool(e.to_string()))?;
+        pdfcraft_model::pages(&doc).len()
+    };
+    raw_558e::submit(pdf,job,count,progress)
 }
 
 #[cfg(test)]
 #[test]
-fn quality_v47_raw_only_complete_a4_document() {
-    let a4 = (595.28,841.89);
-    let mut sizes = vec![a4;200];
-    let pages: Vec<_> = (0..200).collect();
-    assert!(quality_v47_raw_document(&pages,&sizes,a4,"auto"));
-    assert!(!quality_v47_raw_document(&pages[1..],&sizes,a4,"auto"));
-    assert!(!quality_v47_raw_document(&pages.iter().copied().rev().collect::<Vec<_>>(),&sizes,a4,"auto"));
-    assert!(!quality_v47_raw_document(&pages,&sizes,a4,"portrait"));
-    assert!(!quality_v47_raw_document(&pages,&sizes,(612.0,792.0),"auto"));
-    sizes[199] = (612.0,792.0);
-    assert!(!quality_v47_raw_document(&pages,&sizes,a4,"auto"));
+fn quality_v48_raw_original_any_matching_size_and_copy_order() {
+    for paper in [(595.28,841.89),(841.89,1190.55),(612.0,792.0),(360.0,504.0)] {
+        let sizes = vec![paper;200];
+        let pages: Vec<_> = (0..200).collect();
+        assert!(quality_v48_raw_document(&pages,&sizes,paper,"auto"));
+        assert!(!quality_v48_raw_document(&pages[1..14],&sizes,paper,"auto"));
+        assert!(!quality_v48_raw_document(&pages,&sizes,paper,"portrait"));
+    }
+    let p=Some;
+    assert_eq!(raw_copy_order(3,2,true,false),Some(vec![p(0),p(1),p(2),p(0),p(1),p(2)]));
+    assert_eq!(raw_copy_order(3,2,false,false),Some(vec![p(0),p(0),p(1),p(1),p(2),p(2)]));
+    assert_eq!(raw_copy_order(3,2,true,true),Some(vec![p(0),p(1),p(2),None,p(0),p(1),p(2)]));
+    assert_eq!(raw_copy_order(3,2,false,true),Some(vec![p(0),p(1),p(0),p(1),p(2),None,p(2)]));
+    assert!(raw_copy_order(1_000_000,2,true,false).is_none());
+}
+
+#[cfg(test)]
+#[test]
+fn quality_v48_raw_composed_13_selected_landscape_and_duplex_copies() {
+    use pdfcraft_cos::Document;
+    use std::sync::Arc;
+    let count=20usize;
+    let kids=(0..count).map(|i|format!("{} 0 R",3+i*2)).collect::<Vec<_>>().join(" ");
+    let mut objects=vec!["<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+        format!("<< /Type /Pages /Kids [{kids}] /Count {count} >>")];
+    for i in 0..count {
+        objects.push(format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << >> /Contents {} 0 R >>",4+i*2));
+        let marks=format!("0 g {} 100 60 80 re f",40+i*10);
+        objects.push(format!("<< /Length {} >>\nstream\n{marks}\nendstream",marks.len()));
+    }
+    let mut bytes=b"%PDF-1.4\n".to_vec();
+    let mut offsets=vec![0];
+    for (i,object) in objects.iter().enumerate() {
+        offsets.push(bytes.len());
+        bytes.extend_from_slice(format!("{} 0 obj\n{object}\nendobj\n",i+1).as_bytes());
+    }
+    let xref=bytes.len();
+    bytes.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n",offsets.len()).as_bytes());
+    for offset in offsets.iter().skip(1) {
+        bytes.extend_from_slice(format!("{offset:010} 00000 n \n").as_bytes());
+    }
+    bytes.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n",offsets.len()).as_bytes());
+    let source=Document::open(Arc::new(bytes)).expect("fixture");
+    let settings=crate::Settings {
+        pages:(2..15).collect(),paper:(595.28,841.89),
+        orientation:crate::Orientation::Landscape,
+        layout:crate::Layout::Size(crate::SizeMode::Fit),
+        content:crate::Content::DocumentAndMarkups,crops:Vec::new(),raster:None,area:None,
+    };
+    let composed=crate::impose(&source,&settings).expect("print-ready selected vector pages");
+    let ready=Document::open(Arc::new(composed.clone())).expect("composed");
+    let pages=pdfcraft_model::pages(&ready);
+    assert_eq!(pages.len(),13);
+    assert!(pages.iter().all(|p|{let(w,h)=p.display_size(&ready);w>h}));
+    let (copies,n)=raw_repeat_sheets(&composed,2,true,true).expect("repeat the 13 sheets, no render");
+    assert_eq!(n,27);
+    let repeated=Document::open(Arc::new(copies)).expect("repeated");
+    let pages=pdfcraft_model::pages(&repeated);
+    assert_eq!(pages.len(),27);
+    assert!(!pages[13].dict.contains(b"Contents"));
+    assert!(pages[14].dict.contains(b"Contents"));
 }
 
 /// Use the physically verified route for the shop's monochrome 558e only.
@@ -490,7 +625,9 @@ fn spooled(job: &Job) -> Job {
 pub fn submit(pdf: &[u8], job: &Job) -> Result<String, crate::PrintError> {
     #[cfg(windows)]
     if job.printer.as_deref().is_some_and(native_558e_name) {
-        return native_558e::submit(pdf, job, None, None, "auto", &mut |_, _| {});
+        return if quality_v48_raw_enabled() {
+            submit_raw_original_558e(pdf,job,0,&mut |_, _| {})
+        } else { native_558e::submit(pdf, job, None, None, "auto", &mut |_, _| {}) };
     }
     if let Some(dll) = missing_print_dll() {
         return Err(unavailable(dll));
@@ -529,7 +666,9 @@ pub fn protect_fonts(input: std::sync::Arc<Vec<u8>>) -> std::sync::Arc<Vec<u8>> 
 pub fn submit_prepared_with_progress(pdf: &[u8], job: &Job, rasterized: bool, progress: &mut dyn FnMut(usize, usize)) -> Result<String, crate::PrintError> {
     #[cfg(windows)]
     if job.printer.as_deref().is_some_and(native_558e_name) {
-        return native_558e::submit(pdf, job, None, None, "auto", progress);
+        return if quality_v48_raw_enabled() {
+            submit_raw_original_558e(pdf,job,0,progress)
+        } else { native_558e::submit(pdf, job, None, None, "auto", progress) };
     }
     if let Some(dll) = missing_print_dll() {
         return Err(unavailable(dll));

@@ -45,7 +45,7 @@ public static class QNativePrint {
   }
   return n;
  }
- // Same PrintDocument, opaque bitmap, A4 setup, 600 dpi and DrawImage as the successful BAT.
+ // Same PrintDocument, opaque bitmap, A4 setup, 300 dpi and DrawImage as the successful BAT.
  public static void Print(Bitmap first,string queue,string title,int copies,bool collate,string duplex,
   int total,Func<int,SizeF> size,Func<int,Bitmap> render,float paperW,float paperH,string orientation,string output) {
   using(PrintDocument d=new PrintDocument()) {
@@ -82,7 +82,7 @@ public static class QNativePrint {
    };
    setup(d.DefaultPageSettings,0);
    foreach(PrinterResolution r in d.PrinterSettings.PrinterResolutions) {
-    if(r.X==600 && r.Y==600) { d.DefaultPageSettings.PrinterResolution=r; break; }
+    if(r.X==300 && r.Y==300) { d.DefaultPageSettings.PrinterResolution=r; break; }
    }
    // First sheet is set up before Print(), exactly as the BAT.
    if(total>1) d.QueryPageSettings+=(sender,e)=>{ if(index>0) setup(e.PageSettings,index); };
@@ -126,15 +126,15 @@ function Render-Page($doc,[int]$index,[int]$dpi) {
   $page=$doc.GetPage([uint32]$index)
   $size=$page.Size; if($size.Width -le 0 -or $size.Height -le 0){throw 'Geometria PDF invalida'}
   # Exactly the same A4 pixel target and proportional fit as the successful BAT.
-  $pw=4960.0; $ph=7014.0
+  $pw=2480.0; $ph=3508.0
   if($script:paperW -gt 0 -and $script:paperH -gt 0) {
    $short=[Math]::Min($script:paperW,$script:paperH);$long=[Math]::Max($script:paperW,$script:paperH)
    if([Math]::Abs($short-827) -gt 4 -or [Math]::Abs($long-1169) -gt 4){
-    $pw=$short*6.0;$ph=$long*6.0
+    $pw=$short*3.0;$ph=$long*3.0
    }
   } elseif([Math]::Abs([Math]::Min($size.Width,$size.Height)-793.7) -gt 4 -or [Math]::Abs([Math]::Max($size.Width,$size.Height)-1122.5) -gt 4){
-   $pw=[Math]::Min($size.Width,$size.Height)*600.0/96.0
-   $ph=[Math]::Max($size.Width,$size.Height)*600.0/96.0
+   $pw=[Math]::Min($size.Width,$size.Height)*300.0/96.0
+   $ph=[Math]::Max($size.Width,$size.Height)*300.0/96.0
   }
   # Orientation of the actual destination, not just the source page.
   $land=($env:Q43_ORIENTATION -eq 'landscape') -or (($env:Q43_ORIENTATION -ne 'portrait') -and ($size.Width -gt $size.Height))
@@ -143,7 +143,7 @@ function Render-Page($doc,[int]$index,[int]$dpi) {
   $opt=[Windows.Data.Pdf.PdfPageRenderOptions]::new()
   $opt.DestinationWidth=[uint32][Math]::Max(1,[Math]::Round($size.Width*$scale))
   $opt.DestinationHeight=[uint32][Math]::Max(1,[Math]::Round($size.Height*$scale))
-  if([double]$opt.DestinationWidth*$opt.DestinationHeight -gt 180000000){throw 'Pagina excede limite de memoria a 600 DPI'}
+  if([double]$opt.DestinationWidth*$opt.DestinationHeight -gt 180000000){throw 'Pagina excede limite de memoria a 300 DPI'}
   $opt.IsIgnoringHighContrast=$true
   $stream=[Windows.Storage.Streams.InMemoryRandomAccessStream]::new()
   Await-WinRt ($page.RenderToStreamAsync($stream,$opt)) $null 90000 | Out-Null
@@ -177,10 +177,10 @@ try {
   param($i) $p=$doc.GetPage([uint32]$pages[$i])
   try {return [System.Drawing.SizeF]::new($p.Size.Width,$p.Size.Height)} finally {$p.Dispose()}
  }
- $render=[Func[int,System.Drawing.Bitmap]]{param($i) Render-Page $doc $pages[$i] 600}
+ $render=[Func[int,System.Drawing.Bitmap]]{param($i) Render-Page $doc $pages[$i] 300}
  # Render BEFORE creating the PrintDocument, as in the successful test.
  $timer=[Diagnostics.Stopwatch]::StartNew()
- $first=Render-Page $doc $pages[0] 600
+ $first=Render-Page $doc $pages[0] 300
  [Console]::WriteLine("START V45 BAT_UNICO "+$pages.Length+" "+$first.Width+"x"+$first.Height+" ink="+[QNativePrint]::Ink($first)+" render_ms="+$timer.ElapsedMilliseconds)
  [Console]::Out.Flush()
  [QNativePrint]::Print($first,$env:Q42_QUEUE,$env:Q42_TITLE,[int]$env:Q42_COPIES,($env:Q42_COLLATE -eq '1'),

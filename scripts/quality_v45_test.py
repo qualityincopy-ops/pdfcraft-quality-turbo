@@ -29,15 +29,15 @@ script=Path("crates/print/src/spool/quality_native_558e_v45.ps1").read_text()
 marker="[QNativePrint]::Print($first,$env:Q42_QUEUE"
 pos=script.index(marker)
 end=script.index("\n} catch",pos)
-probe="""$a=Render-Page $doc 0 600
- $b=Render-Page $doc 1 600
+probe="""$a=Render-Page $doc 0 300
+ $b=Render-Page $doc 1 300
  try {
-  if($doc.PageCount -ne 2 -or $a.Width -lt 4900 -or $a.Height -lt 6900){throw 'Bad native dimensions'}
+  if($doc.PageCount -ne 2 -or $a.Width -lt 2450 -or $a.Height -lt 3450 -or $a.Width -gt 2500 -or $a.Height -gt 3550){throw 'Bad native dimensions'}
   $c=$a.GetPixel([int]($a.Width/2),[int]($a.Height/2))
   $d=$b.GetPixel([int]($b.Width/2),[int]($b.Height/2))
   $left=$b.GetPixel([int]($b.Width/4),[int]($b.Height/2))
   if($c.R -gt 10 -or $d.R -lt 245 -or $left.R -gt 10){throw 'Blank or indistinguishable native pages'}
-  [Console]::WriteLine('V45 two different 600dpi pages OK')
+  [Console]::WriteLine('V45 two different 300dpi pages OK')
  } finally {$a.Dispose();$b.Dispose()}"""
 def run(s, env, data=None, pages=()):
     with tempfile.TemporaryDirectory() as d:
@@ -70,7 +70,7 @@ if "Microsoft Print to PDF" in queues:
         one=run(script,single_env,pages=(0,))
         assert b"START V45 BAT_UNICO 1" in one and b"DONE 1" in one
         assert Path(single).stat().st_size>1000
-        single_probe="""$a=Render-Page $doc 0 600
+        single_probe="""$a=Render-Page $doc 0 300
  try {
   if($doc.PageCount -ne 1 -or $a.GetPixel([int]($a.Width/2),[int]($a.Height/2)).R -gt 20){throw 'Blank single-page output'}
   [Console]::WriteLine('V45 one-page virtual output OK')
@@ -79,7 +79,7 @@ if "Microsoft Print to PDF" in queues:
         assert Path(output).stat().st_size>1000
         # Verify the output of the virtual driver itself, not only the input bitmap.
         # The reverse selection must survive as grey then black, neither blank.
-        probe_output=probe.replace("$left=$b.GetPixel([int]($b.Width/4),[int]($b.Height/2))","$left=$a.GetPixel([int]($a.Width/4),[int]($a.Height/2))").replace("$c.R -gt 10 -or $d.R -lt 245 -or $left.R -gt 10","$c.R -lt 245 -or $d.R -gt 10 -or $left.R -gt 10").replace("V45 two different 600dpi pages OK","V45 virtual output page order and ink OK")
+        probe_output=probe.replace("$left=$b.GetPixel([int]($b.Width/4),[int]($b.Height/2))","$left=$a.GetPixel([int]($a.Width/4),[int]($a.Height/2))").replace("$c.R -gt 10 -or $d.R -lt 245 -or $left.R -gt 10","$c.R -lt 245 -or $d.R -gt 10 -or $left.R -gt 10").replace("V45 two different 300dpi pages OK","V45 virtual output page order and ink OK")
         print(run(script[:pos]+probe_output+script[end:],env,data=Path(output).read_bytes()))
 else:
     print("Virtual printer unavailable: physical spool test not performed by CI.")
